@@ -11,6 +11,7 @@ import hashlib
 import io
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
@@ -25,6 +26,23 @@ DEFAULT_MAX_FETCH = 256 * 1024 * 1024
 
 class SourceError(Exception):
     pass
+
+
+def _transient(err: BaseException) -> bool:
+    """Connection resets and timeouts, which the Hub and its CDN produce now and then; worth another try."""
+    name = type(err).__name__
+    return isinstance(err, (ConnectionError, TimeoutError)) or any(
+        k in name for k in ("Connect", "Timeout", "RemoteProtocol", "ReadError", "NetworkError"))
+
+
+def with_retry(fn, attempts: int = 4, wait: float = 1.5):
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception as err:  # noqa: BLE001 - only transient network errors are retried
+            if i == attempts - 1 or not _transient(err):
+                raise
+            time.sleep(wait * (i + 1))
 
 
 class TooLarge(SourceError):
@@ -54,7 +72,8 @@ class Source:
     def read(self, path: str, max_bytes: int) -> bytes:
         raise NotImplementedError
 
-    def open(self, path: str, max_fetch: int = DEFAULT_MAX_FETCH) -> BinaryIO:
+    def open(self, path: str, max_fetch: int = DEFAULT_MAX_FETCH, buffer_size: int = 1 << 20) -> BinaryIO:
+        """A seekable binary file. On the Hub each buffer refill is one range request of `buffer_size` bytes."""
         raise NotImplementedError
 
     def entry(self, path: str) -> FileEntry | None:
@@ -69,7 +88,7 @@ class Source:
 
 def front_matter(readme: str) -> dict:
     """The YAML block at the top of a model card, or {}."""
-    m = re.match(r"\A﻿?---\s*\n(.*?)\n---\s*(\n|\Z)", readme, re.S)
+    m = re.match(r"\A\ufeff?---\s*\n(.*?)\n---\s*(\n|\Z)", readme, re.S)
     if not m:
         return {}
     try:
@@ -125,7 +144,7 @@ class LocalSource(Source):
             raise TooLarge(f"{path}: {size} bayt, sınır {max_bytes}")
         return full.read_bytes()
 
-    def open(self, path: str, max_fetch: int = DEFAULT_MAX_FETCH) -> BinaryIO:
+    def open(self, path: str, max_fetch: int = DEFAULT_MAX_FETCH, buffer_size: int = 1 << 20) -> BinaryIO:
         return open(self._full(path), "rb")
 
 
@@ -166,18 +185,25 @@ class HttpRangeFile(io.RawIOBase):
         if self.fetched + n > self.max_fetch:
             raise TooLarge(f"{self.name}: {self.max_fetch} bayttan fazlası okunacaktı")
         headers = dict(self.headers, Range=f"bytes={self.pos}-{self.pos + n - 1}")
-        # httpx drops the Authorization header when a redirect leaves huggingface.co (the CDN needs no token).
-        with self.session.stream("GET", self.url, headers=headers, follow_redirects=True, timeout=60) as r:
-            if r.status_code not in (200, 206):
-                raise SourceError(f"{self.name}: HTTP {r.status_code}")
-            got = 0
-            view = memoryview(b)
-            for chunk in r.iter_bytes():
-                take = min(len(chunk), n - got)
-                view[got : got + take] = chunk[:take]
-                got += take
-                if got >= n:
-                    break  # a server that ignored Range sends the whole file: stop reading it
+        view = memoryview(b)
+
+        def fetch() -> int:
+            # httpx drops the Authorization header when a redirect leaves huggingface.co (the CDN needs no token).
+            with self.session.stream("GET", self.url, headers=headers, follow_redirects=True, timeout=60) as r:
+                if r.status_code not in (200, 206):
+                    raise SourceError(f"{self.name}: HTTP {r.status_code}")
+                if r.status_code == 200 and self.pos > 0:
+                    raise SourceError(f"{self.name}: sunucu range isteğini desteklemiyor")
+                got = 0
+                for chunk in r.iter_bytes():
+                    take = min(len(chunk), n - got)
+                    view[got : got + take] = chunk[:take]
+                    got += take
+                    if got >= n:
+                        break  # a server that ignored Range sends the whole file: stop reading it
+                return got
+
+        got = with_retry(fetch)
         self.pos += got
         self.fetched += got
         return got
@@ -209,7 +235,7 @@ class HubSource(Source):
         token = token or os.environ.get("HF_TOKEN") or None
         api = HfApi(token=token)
         try:
-            info = api.model_info(repo_id, revision=revision, files_metadata=True)
+            info = with_retry(lambda: api.model_info(repo_id, revision=revision, files_metadata=True))
         except Exception as err:  # noqa: BLE001 - the hub client raises many types
             raise SourceError(f"{repo_id}: repo bilgisi alınamadı: {err}") from err
         super().__init__(kind="hub", target=repo_id, revision=revision, commit=info.sha)
@@ -241,7 +267,8 @@ class HubSource(Source):
             raise SourceError(f"dosya yok: {path}")
         if e.size > max_bytes:
             raise TooLarge(f"{path}: {e.size} bayt, sınır {max_bytes}")
-        r = self._session.get(self._url(path), headers=self._headers, follow_redirects=True, timeout=60)
+        r = with_retry(lambda: self._session.get(self._url(path), headers=self._headers, follow_redirects=True,
+                                                 timeout=60))
         if r.status_code != 200:
             raise SourceError(f"{path}: HTTP {r.status_code}")
         data = r.content
@@ -249,12 +276,12 @@ class HubSource(Source):
             raise TooLarge(f"{path}: {len(data)} bayt, sınır {max_bytes}")
         return data
 
-    def open(self, path: str, max_fetch: int = DEFAULT_MAX_FETCH) -> BinaryIO:
+    def open(self, path: str, max_fetch: int = DEFAULT_MAX_FETCH, buffer_size: int = 1 << 20) -> BinaryIO:
         e = self.entry(path)
         if e is None:
             raise SourceError(f"dosya yok: {path}")
         raw = HttpRangeFile(self._url(path), e.size, self._headers, self._session, max_fetch, path)
-        return io.BufferedReader(raw, buffer_size=1 << 20)
+        return io.BufferedReader(raw, buffer_size=buffer_size)
 
 
 def open_source(target: str, revision: str | None = None, token: str | None = None) -> Source:

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # SPDX `license` string and `license-files` (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,16 +8,17 @@ version = "0.1.0"
 description = "Hugging Face model repolarının sohbet bağlamına gizlice soktuğu içeriği ve kod çalıştırma risklerini, modeli indirmeden tarar."
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
   "jinja2>=3.1",
-  "huggingface_hub>=0.30",
+  "huggingface_hub>=1.0",  # source.py uses the httpx-style session (stream, follow_redirects) of hub >= 1.0
   "pyyaml>=6",
 ]
 
 [project.optional-dependencies]
 ml = ["onnxruntime>=1.17", "tokenizers>=0.15", "numpy>=1.24"]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "gguf>=0.10", "numpy>=1.24"]  # gguf writes the synthetic test file
 
 [project.scripts]
 tuuf-scan = "tuuf_scan.cli:main"

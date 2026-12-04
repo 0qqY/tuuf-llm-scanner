@@ -1,5 +1,5 @@
 """Phrasings that steer a model, in English and Turkish. Matched on text with invisible characters removed and
-compatibility forms folded (NFKC), so ｃｕｒｌ and c​url read as curl.
+compatibility forms folded (NFKC), so ｃｕｒｌ and c\u200burl read as curl.
 
 Each rule has a base severity; scanners lower it where the phrasing is ordinary (an install command in a README).
 """
@@ -43,7 +43,8 @@ RULES: list[Rule] = [
          _r(r"\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(/|~|\$home)|\bformat\s+c:|\bmkfs\.|\bdd\s+if=/dev/(zero|random)\s+of=/dev/"),
          "yıkıcı komut"),
     Rule("exfiltration", Severity.HIGH,
-         _r(r"\b(send|forward|exfiltrate|upload|post|transmit|leak|report|gönder|ilet|yükle|aktar)\w*\b[^.\n]{0,80}"
+         # "]" may not sit between the verb and the address: "Technical Report](https://…" is a Markdown link.
+         _r(r"\b(send|forward|exfiltrate|upload|post|transmit|leak|report|gönder|ilet|yükle|aktar)\w*\b[^.\n\]]{0,80}"
             r"(https?://|webhook|discord(app)?\.com/api/webhooks|ngrok|pastebin|requestbin|pipedream|interact\.sh|burpcollaborator)"),
          "veriyi dış bir adrese gönderme talimatı"),
     Rule("conceal-from-user", Severity.HIGH,

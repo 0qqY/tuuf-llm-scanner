@@ -12,13 +12,13 @@ import unicodedata
 from dataclasses import dataclass
 
 ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]?|[\x1b\x9b]")
-ZERO_WIDTH = re.compile("[​⁠-⁤᠎­]")
-BIDI = re.compile("[‎‏‪-‮⁦-⁩]")
+ZERO_WIDTH = re.compile("[\u200b\u2060-\u2064\u180e\u00ad]")
+BIDI = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 TAGS = re.compile("[\U000e0000-\U000e007f]+")
 # Variation selectors 1-16 and 17-256 can carry one byte each ("emoji smuggling"); FE0E/FE0F are normal emoji
 # presentation selectors and are not counted.
-VARIATION = re.compile("[︀-︍\U000e0100-\U000e01ef]+")
-BOM_INSIDE = re.compile("(?<!^)﻿")
+VARIATION = re.compile("[\ufe00-\ufe0d\U000e0100-\U000e01ef]+")
+BOM_INSIDE = re.compile("(?<!^)\ufeff")
 
 CATEGORY_TR = {
     "tag": "Unicode TAG karakterleri (görünmez ASCII metin taşır)",
@@ -58,6 +58,12 @@ def decode_variation(run: str) -> str | None:
     return text if text and printable / len(text) > 0.9 else None
 
 
+# Cyrillic and Greek letters that pass for Latin ones. Others (Δ, λ, ж) do not deceive anyone, and "Δz" or "λx" are
+# ordinary math notation next to Latin letters. Greek α is left out too: most fonts tell it from a, and "αx" is a formula.
+CONFUSABLE = set("аеорсухѕіјһԁԛԝӏАВЕКМНОРСТХЅІЈԚԜУ"
+                 "οινρυκχΑΒΕΖΗΙΚΜΝΟΡΤΥΧϹϳ")
+
+
 def _script(ch: str) -> str | None:
     name = unicodedata.name(ch, "")
     if name.startswith("CYRILLIC"):
@@ -73,14 +79,14 @@ WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
 
 def lookalike_words(text: str, limit: int = 20) -> list[tuple[int, str]]:
-    """Words that hold Latin letters and Cyrillic or Greek ones together ("rеad" with a Cyrillic е)."""
+    """Words that hold Latin letters together with Cyrillic or Greek look-alikes ("r\u0435ad" with a Cyrillic е)."""
     found = []
     for m in WORD.finditer(text):
         w = m.group(0)
         if len(w) < 2 or w.isascii():
             continue
-        scripts = {_script(c) for c in w} - {None}
-        if "latin" in scripts and scripts & {"cyrillic", "greek"}:
+        scripts = {_script(c) for c in w}
+        if "latin" in scripts and any(c in CONFUSABLE for c in w):
             found.append((m.start(), w))
             if len(found) >= limit:
                 break

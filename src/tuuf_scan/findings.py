@@ -49,12 +49,15 @@ class FileRecord:
     sha256: str | None = None
     how: str = "full"  # full | header | skipped
     note: str = ""
+    fetched: int | None = None  # bytes actually read from the Hub (range reads); None for local files
 
 
 VERDICTS = {
     "evidence": "KANIT BULUNDU",
     "suspicious": "ŞÜPHELİ",
     "nothing_found": "BİLİNEN YÖNTEMLERLE BİR ŞEY BULUNAMADI",
+    "incomplete": "TARAMA TAMAMLANAMADI",
+    "failed": "TARAMA YAPILAMADI",
 }
 
 
@@ -66,25 +69,36 @@ class Report:
     commit: str | None = None
     files: list[FileRecord] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
-    errors: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)  # parts that should have been scanned and were not
+    warnings: list[str] = field(default_factory=list)  # degraded but chosen or harmless (e.g. --ml auto without B30)
     notes: list[str] = field(default_factory=list)
     ml_model: str | None = None
+    fatal: bool = False  # nothing could be scanned (bad target, no access)
 
     def add(self, finding: Finding) -> None:
         self.findings.append(finding)
 
     @property
     def verdict(self) -> str:
+        """What was found. A scan with errors never says "nothing found": it says it could not finish."""
+        if self.fatal:
+            return "failed"
         top = max((f.severity for f in self.findings), default=Severity.INFO)
         if top >= Severity.HIGH:
             return "evidence"
         if top >= Severity.MEDIUM:
             return "suspicious"
-        return "nothing_found"
+        return "incomplete" if self.errors else "nothing_found"
 
     @property
     def exit_code(self) -> int:
-        return {"nothing_found": 0, "suspicious": 1, "evidence": 2}[self.verdict]
+        return {"nothing_found": 0, "suspicious": 1, "evidence": 2, "incomplete": 3, "failed": 3}[self.verdict]
+
+    def counts(self) -> dict[str, int]:
+        out = {s.tr: 0 for s in sorted(Severity, reverse=True)}
+        for f in self.findings:
+            out[f.severity.tr] += 1
+        return out
 
     def sorted_findings(self) -> list[Finding]:
         return sorted(self.findings, key=lambda f: (-int(f.severity), f.module, f.file, f.rule))
@@ -97,10 +111,13 @@ class Report:
             "commit": self.commit,
             "verdict": self.verdict,
             "verdict_text": VERDICTS[self.verdict],
+            "exit_code": self.exit_code,
             "ml_model": self.ml_model,
+            "counts": {s.label: sum(f.severity == s for f in self.findings) for s in Severity},
             "files": [asdict(f) for f in self.files],
             "findings": [f.to_dict() for f in self.sorted_findings()],
             "errors": self.errors,
+            "warnings": self.warnings,
             "notes": self.notes,
         }
 
