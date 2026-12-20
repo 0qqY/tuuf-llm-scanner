@@ -56,7 +56,7 @@ class TemplateEnv(ImmutableSandboxedEnvironment):
         if operator == "*":
             for seq, n in ((left, right), (right, left)):
                 if isinstance(seq, (str, bytes, list, tuple)) and isinstance(n, int) and len(seq) * n > MAX_OUTPUT_CHARS:
-                    raise ResourceLimit(f"{LIMIT_MARK}: {len(seq)} * {n} öğelik dizi")
+                    raise ResourceLimit(f"{LIMIT_MARK}: sequence of {len(seq)} * {n} items")
         if operator == "**" and isinstance(right, int) and abs(right) > MAX_EXPONENT:
             raise ResourceLimit(f"{LIMIT_MARK}: ** {right}")
         return super().call_binop(context, operator, left, right)
@@ -109,7 +109,7 @@ def _render_one(template, clock: dict, p: Probe, special: dict) -> Rendered:
             parts.append(piece)
             total += len(piece)
             if total > MAX_OUTPUT_CHARS:
-                raise ResourceLimit(f"{LIMIT_MARK}: çıktı {MAX_OUTPUT_CHARS} karakteri aştı")
+                raise ResourceLimit(f"{LIMIT_MARK}: output passed {MAX_OUTPUT_CHARS} characters")
         return Rendered(p.name, "".join(parts))
     except Exception as err:  # noqa: BLE001 - every failure is a result, not a crash
         return Rendered(p.name, None, f"{type(err).__name__}: {err}")
@@ -172,12 +172,12 @@ def render_probes(source: str, probes: list[Probe], special: dict, timeout: floa
             left = deadline - time.monotonic()
             if left <= 0 or not parent.poll(left):
                 stuck = probes[len(results)].name if len(results) < len(probes) else None
-                raise RenderTimeout(f"şablon {timeout:.0f} saniyede render edilemedi", results, stuck)
+                raise RenderTimeout(f"template did not render in {timeout:.0f} s", results, stuck)
             try:
                 status, payload = parent.recv()
             except EOFError as err:
                 proc.join(5)
-                raise RenderTimeout(f"render süreci beklenmedik biçimde bitti (çıkış kodu {proc.exitcode})",
+                raise RenderTimeout(f"render process ended unexpectedly (exit code {proc.exitcode})",
                                     results) from err
             if status == "compile_error":
                 raise CompileError(payload)

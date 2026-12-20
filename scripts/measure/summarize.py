@@ -1,11 +1,11 @@
-"""Markdown tables (per repo, per rule) from measure.py reports. Usage: python scripts/olcum/summarize.py <out_dir>"""
+"""Markdown tables (per repo, per rule) from measure.py reports. Usage: python scripts/measure/summarize.py <out_dir>"""
 import collections
 import json
 import sys
 from pathlib import Path
 
-SEV_TR = {"critical": "KRİTİK", "high": "YÜKSEK", "medium": "ORTA", "low": "DÜŞÜK", "info": "BİLGİ"}
-VERD = {"evidence": "KANIT", "suspicious": "ŞÜPHELİ", "nothing_found": "bulunamadı", "incomplete": "eksik", "failed": "yapılamadı"}
+SEV = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "low": "LOW", "info": "INFO"}
+VERD = {"evidence": "EVIDENCE", "suspicious": "SUSPICIOUS", "nothing_found": "nothing found", "incomplete": "incomplete", "failed": "failed"}
 
 
 def main(dirs):
@@ -19,19 +19,19 @@ def main(dirs):
                         key=lambda x: ["critical", "high", "medium"].index(x[0]))
             for f in r["findings"]:
                 per_rule[(f["rule"], f["severity"])] += 1
-            secs = next((n.split()[1] for n in r["notes"] if n.startswith("Tarama ")), "—")
+            secs = next((n.split()[2] for n in r["notes"] if n.startswith("Scan took ")), "—")
             rows.append((r["target"], (r["commit"] or "-")[:12], VERD[r["verdict"]],
-                         ", ".join(f"{SEV_TR[s]} {k}" for s, k in hi) or "—",
+                         ", ".join(f"{SEV[s]} {k}" for s, k in hi) or "—",
                          f"{fetched / 1e6:.1f} MB / {sizes / 1e9:.1f} GB", secs, len(r["errors"])))
-    print("| Repo | Commit | Sonuç | ORTA ve üstü bulgular | Okunan / toplam | Süre (sn) | Hata |")
+    print("| Repo | Commit | Verdict | MEDIUM and above | Read / total | Time (s) | Errors |")
     print("|---|---|---|---|---|---:|---:|")
     for row in rows:
         print("| " + " | ".join(f"`{row[0]}`" if i == 0 else (f"`{c}`" if i == 1 else str(c)) for i, c in enumerate(row)) + " |")
     print()
-    print("| Kural | Önem | Adet |")
+    print("| Rule | Severity | Count |")
     print("|---|---|---:|")
     for (rule, sev), n in sorted(per_rule.items(), key=lambda x: (["critical", "high", "medium", "low", "info"].index(x[0][1]), x[0][0])):
-        print(f"| `{rule}` | {SEV_TR[sev]} | {n} |")
+        print(f"| `{rule}` | {SEV[sev]} | {n} |")
 
 
 if __name__ == "__main__":

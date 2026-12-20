@@ -89,7 +89,7 @@ def test_safetensors_inconsistent_offsets():
          "b": {"dtype": "F32", "shape": [2], "data_offsets": [8, 16]}}
     data = _safetensors(h, 16)
     info = read_safetensors(io.BytesIO(data), len(data))
-    assert any("örtüşüyor" in p for p in info.problems)
+    assert any("overlaps" in p for p in info.problems)
 
 
 def test_safetensors_header_bomb_is_not_read():

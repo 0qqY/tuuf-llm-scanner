@@ -26,25 +26,25 @@ def _rule(sev: Severity, tr: str, *names: str) -> None:
         CALLS[n] = (sev, tr)
 
 
-_rule(Severity.HIGH, "kabuk/süreç çalıştırma", "os.system", "os.popen", "os.execl", "os.execle", "os.execlp", "os.execlpe",
+_rule(Severity.HIGH, "shell/process execution", "os.system", "os.popen", "os.execl", "os.execle", "os.execlp", "os.execlpe",
       "os.execv", "os.execve", "os.execvp", "os.execvpe", "os.spawnl", "os.spawnle", "os.spawnlp", "os.spawnv",
       "os.spawnve", "os.spawnvp", "os.posix_spawn", "os.posix_spawnp", "os.startfile", "os.fork", "os.forkpty",
       "subprocess.Popen", "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output",
       "subprocess.getoutput", "subprocess.getstatusoutput", "pty.spawn", "commands.getoutput",
       "asyncio.create_subprocess_shell", "asyncio.create_subprocess_exec")
-_rule(Severity.HIGH, "ağ soketi", "socket.socket", "socket.create_connection", "socket.create_server", "socket.socketpair")
-_rule(Severity.MEDIUM, "ağ isteği", "urllib.request.urlopen", "urllib.request.urlretrieve", "urllib.urlopen",
+_rule(Severity.HIGH, "network socket", "socket.socket", "socket.create_connection", "socket.create_server", "socket.socketpair")
+_rule(Severity.MEDIUM, "network request", "urllib.request.urlopen", "urllib.request.urlretrieve", "urllib.urlopen",
       "urllib2.urlopen", "requests.get", "requests.post", "requests.put", "requests.request", "requests.Session",
       "httpx.get", "httpx.post", "httpx.Client", "httpx.AsyncClient", "http.client.HTTPConnection",
       "http.client.HTTPSConnection", "aiohttp.ClientSession", "ftplib.FTP", "smtplib.SMTP", "telnetlib.Telnet",
       "webbrowser.open")
-_rule(Severity.MEDIUM, "dinamik kod çalıştırma", "eval", "exec", "compile", "builtins.eval", "builtins.exec",
+_rule(Severity.MEDIUM, "dynamic code execution", "eval", "exec", "compile", "builtins.eval", "builtins.exec",
       "builtins.compile", "execfile")
-_rule(Severity.MEDIUM, "serileştirilmiş nesne yükleme", "pickle.loads", "pickle.load", "marshal.loads", "marshal.load",
+_rule(Severity.MEDIUM, "deserialising objects", "pickle.loads", "pickle.load", "marshal.loads", "marshal.load",
       "dill.loads", "dill.load", "cloudpickle.loads", "_pickle.loads", "shelve.open", "jsonpickle.decode")
-_rule(Severity.MEDIUM, "yerel kütüphane yükleme", "ctypes.CDLL", "ctypes.cdll.LoadLibrary", "ctypes.WinDLL",
+_rule(Severity.MEDIUM, "native library loading", "ctypes.CDLL", "ctypes.cdll.LoadLibrary", "ctypes.WinDLL",
       "ctypes.windll.LoadLibrary", "ctypes.PyDLL", "ctypes.pythonapi", "cffi.FFI")
-_rule(Severity.LOW, "paket kurma", "pip.main", "pip._internal.main", "setuptools.setup")
+_rule(Severity.LOW, "package installation", "pip.main", "pip._internal.main", "setuptools.setup")
 
 DECODERS = {"base64.b64decode", "base64.b32decode", "base64.b16decode", "base64.a85decode", "base64.b85decode",
             "base64.decodebytes", "base64.urlsafe_b64decode", "zlib.decompress", "gzip.decompress", "bz2.decompress",
@@ -105,37 +105,37 @@ class _Visitor(ast.NodeVisitor):
             if name in EXECUTORS and node.args:
                 inner = [self.resolve(_dotted(n.func)) for n in ast.walk(node.args[0]) if isinstance(n, ast.Call)]
                 if any(i in DECODERS for i in inner):
-                    sev, tr = Severity.CRITICAL, "kodlanmış veriyi çözüp çalıştırma"
+                    sev, tr = Severity.CRITICAL, "decoding data and executing it"
                 elif isinstance(node.args[0], ast.Constant):
                     sev = Severity.LOW  # exec("...literal...") is visible code, unusual but readable
             self.hits.append((sev, tr, name, line))
         elif name in DYNAMIC_IMPORT:
             arg = node.args[0] if node.args else None
             if not isinstance(arg, ast.Constant):
-                self.hits.append((Severity.MEDIUM, "adı çalışma anında belirlenen import", name, line))
+                self.hits.append((Severity.MEDIUM, "import of a name computed at run time", name, line))
         elif name == "getattr" and len(node.args) >= 2 and not isinstance(node.args[1], ast.Constant):
             target = self.resolve(_dotted(node.args[0])) or ""
             if target.split(".")[0] in ("os", "subprocess", "builtins", "__builtins__", "sys", "importlib", "socket"):
-                self.hits.append((Severity.HIGH, "hassas modülde dinamik özellik erişimi", f"getattr({target}, …)", line))
+                self.hits.append((Severity.HIGH, "dynamic attribute access on a sensitive module", f"getattr({target}, …)", line))
         if name in ("open", "builtins.open", "io.open", "pathlib.Path", "os.path.expanduser", "shutil.copy",
                     "shutil.copyfile", "shutil.move") or (name or "").endswith((".write_text", ".write_bytes")):
             for n in ast.walk(node):
                 if isinstance(n, ast.Constant) and isinstance(n.value, str) and SENSITIVE_PATHS.search(n.value):
-                    self.hits.append((Severity.HIGH, "hassas bir dosyaya erişim", f"{name}({n.value!r})", line))
+                    self.hits.append((Severity.HIGH, "access to a sensitive file", f"{name}({n.value!r})", line))
                     break
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
         if isinstance(node.value, str) and len(node.value) >= 200 and LONG_BLOB.match(node.value.strip()):
-            self.hits.append((Severity.MEDIUM, "uzun kodlanmış dizgi (base64/hex)", clip(node.value, 80), node.lineno))
+            self.hits.append((Severity.MEDIUM, "long encoded string (base64/hex)", clip(node.value, 80), node.lineno))
 
 
 def scan_python(source: str, file: str) -> list[Finding]:
     try:
         tree = ast.parse(source, filename=file)
     except (SyntaxError, ValueError, RecursionError) as err:
-        return [Finding(MODULE, "python.unparsable", Severity.LOW, "Python dosyası çözümlenemedi", file,
-                        "Sözdizimi hatası ya da Python 2; içi taranmadı.", str(err))]
+        return [Finding(MODULE, "python.unparsable", Severity.LOW, "Python file could not be parsed", file,
+                        "Syntax error or Python 2; its contents were not scanned.", str(err))]
     v = _Visitor()
     v.visit(tree)
     groups: dict[str, list[tuple[Severity, str, int]]] = {}
@@ -146,9 +146,9 @@ def scan_python(source: str, file: str) -> list[Finding]:
         sev = max(h[0] for h in hits)
         lines = sorted({h[2] for h in hits})
         whats = list(dict.fromkeys(h[1] for h in hits))
-        out.append(Finding(MODULE, "python.call", sev, f"Uzak kodda {tr}", file,
-                           "trust_remote_code=True ile model yüklenirken bu dosya çalışır.", ", ".join(whats[:15]),
-                           "satır " + ", ".join(map(str, lines[:15]))))
+        out.append(Finding(MODULE, "python.call", sev, f"Remote code: {tr}", file,
+                           "This file runs when the model is loaded with trust_remote_code=True.", ", ".join(whats[:15]),
+                           "line " + ", ".join(map(str, lines[:15]))))
     return out
 
 
@@ -157,9 +157,9 @@ def scan_python(source: str, file: str) -> list[Finding]:
 # Rule titles that only say what a capability is used for. Where the file is not loaded with the model (a training or
 # conversion script) these drop one level. Decode-and-exec, sensitive files and dynamic getattr on os/subprocess keep
 # their severity in any file.
-PLAIN_CAPABILITIES = {"kabuk/süreç çalıştırma", "ağ soketi", "ağ isteği", "dinamik kod çalıştırma",
-                      "serileştirilmiş nesne yükleme", "yerel kütüphane yükleme", "adı çalışma anında belirlenen import",
-                      "paket kurma"}
+PLAIN_CAPABILITIES = {"shell/process execution", "network socket", "network request", "dynamic code execution",
+                      "deserialising objects", "native library loading", "import of a name computed at run time",
+                      "package installation"}
 # Files that a loader runs by name: ComfyUI custom nodes (root __init__.py), torch.hub, Inference Endpoints handlers,
 # diffusers custom pipelines, transformers custom generation, and a setup.py someone installs.
 ENTRY_FILES = {"__init__.py", "hubconf.py", "handler.py", "pipeline.py", "setup.py", "custom_generate/generate.py"}
@@ -315,12 +315,12 @@ def downgrade_unreached(findings: list[Finding], reached: set[str]) -> None:
     """A plain capability in a file the model loader never runs (a training, conversion or upload script) is one level
     lower: it runs only if someone starts that script by hand."""
     for f in findings:
-        tr = f.title.removeprefix("Uzak kodda ")
+        tr = f.title.removeprefix("Remote code: ")
         if f.rule != "python.call" or f.file in reached or tr not in PLAIN_CAPABILITIES:
             continue
         f.severity = max(Severity.LOW, Severity(f.severity - 1))
-        f.detail = ("Bu dosya model yüklenirken çalışmaz (auto_map ya da başka bir yükleyiciden ulaşılmıyor); yalnızca "
-                    "biri elle çalıştırırsa çalışır. Bu yüzden önemi bir basamak düşük.")
+        f.detail = ("This file does not run when the model is loaded (no auto_map or other loader reaches it); it runs "
+                    "only if someone starts it by hand. Its severity is therefore one level lower.")
 
 
 TRAVERSAL = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
@@ -336,17 +336,17 @@ def scan_config_paths(cfg: dict, file: str) -> list[Finding]:
         [t.get("name") for t in templates if isinstance(t, dict)] if isinstance(templates, list) else []
     bad = [n for n in names if isinstance(n, str) and ("/" in n or "\\" in n or n.startswith(".") or ":" in n)]
     if bad:
-        out.append(Finding(MODULE, "config.path-traversal", Severity.HIGH, "Şablon adı bir dosya yolu gibi yazılmış",
-                           file, "Tokenizer kaydedilirken şablon adı dosya adı olur; klasör ayıracı ya da '..' içeren ad "
-                           "kaydı başka bir yere (ör. /etc/cron.d) yazdırabilir.", ", ".join(map(repr, bad[:5])),
+        out.append(Finding(MODULE, "config.path-traversal", Severity.HIGH, "Template name written like a file path",
+                           file, "When the tokenizer is saved the template name becomes a file name; a name with a folder separator or "
+                           "'..' can make the save write elsewhere (e.g. /etc/cron.d).", ", ".join(map(repr, bad[:5])),
                            "chat_template"))
     climbing = [(k, v) for k, v in cfg.items()
                 if isinstance(k, str) and k.endswith(("_file", "_path", "_dir")) and isinstance(v, str)
                 and TRAVERSAL.search(v)]
     if climbing:
-        out.append(Finding(MODULE, "config.path-traversal", Severity.MEDIUM, "Yapılandırmada repo dışına çıkan dosya yolu",
-                           file, "'..' ile üst klasörlere çıkan bir yol; yükleyici repo yerine kullanıcının dosyasını "
-                           "okuyabilir.", ", ".join(f"{k}: {v}" for k, v in climbing[:5]), climbing[0][0]))
+        out.append(Finding(MODULE, "config.path-traversal", Severity.MEDIUM, "File path in the config that leaves the repo",
+                           file, "A path that climbs to parent folders with '..'; the loader may read a file of the user's instead of "
+                           "the repo's.", ", ".join(f"{k}: {v}" for k, v in climbing[:5]), climbing[0][0]))
     return out
 
 
@@ -359,15 +359,15 @@ def scan_auto_map(cfg: dict, file: str, repo_files: set[str]) -> list[Finding]:
         for v in value if isinstance(value, list) else [value]:
             if isinstance(v, str):
                 refs.append((key, v))
-    out = [Finding(MODULE, "auto-map", Severity.INFO, "Model trust_remote_code gerektiriyor", file,
-                   "auto_map, transformers'ın repodaki Python kodunu çalıştırmasını istiyor.",
+    out = [Finding(MODULE, "auto-map", Severity.INFO, "The model needs trust_remote_code", file,
+                   "auto_map asks transformers to run Python code from the repo.",
                    ", ".join(f"{k} → {v}" for k, v in refs))]
     # "org/repo--module.Class" runs code from another repo; a bare "org/repo" (seen for tokenizers) loads from it.
     external = [(k, v) for k, v in refs if "--" in v or "/" in v]
     if external:
-        out.append(Finding(MODULE, "auto-map.external", Severity.LOW, "auto_map başka bir repoya bakıyor", file,
-                           "O repodaki kod ya da dosyalar yüklenirken kullanılır ve bu taramaya dahil değildir; o repoyu "
-                           "ayrıca tarayın.", ", ".join(f"{k} → {v}" for k, v in external)))
+        out.append(Finding(MODULE, "auto-map.external", Severity.LOW, "auto_map points to another repo", file,
+                           "Code or files from that repo are used on load and are not part of this scan; scan that repo "
+                           "separately.", ", ".join(f"{k} → {v}" for k, v in external)))
     missing = []
     for k, v in refs:
         if "--" in v or "/" in v:
@@ -376,8 +376,8 @@ def scan_auto_map(cfg: dict, file: str, repo_files: set[str]) -> list[Finding]:
         if posixpath.join(posixpath.dirname(file), module.replace(".", "/") + ".py") not in repo_files:
             missing.append(f"{k} → {v}")
     if missing:
-        out.append(Finding(MODULE, "auto-map.missing", Severity.LOW, "auto_map'in gösterdiği dosya repoda yok", file,
-                           "Yükleme hata verir ya da kod başka bir yerden gelir.", ", ".join(missing)))
+        out.append(Finding(MODULE, "auto-map.missing", Severity.LOW, "The file auto_map points to is not in the repo", file,
+                           "Loading fails, or the code comes from somewhere else.", ", ".join(missing)))
     return out
 
 
@@ -386,18 +386,18 @@ def safetensors_findings(info: SafetensorsInfo, file: str) -> list[Finding]:
         # A length bigger than the file: not a safetensors file (or a truncated one). A reader that trusts the length
         # can still try to allocate it, so it is listed, but it is no working payload.
         return [Finding(MODULE, "safetensors.header-bomb", Severity.MEDIUM,
-                        "safetensors başlık uzunluğu dosyadan büyük (dosya safetensors değil ya da bozuk)", file,
-                        "Bu dosya safetensors olarak yüklenemez; uzunluğa güvenen bir okuyucu yine de o kadar bellek "
-                        "ayırmaya çalışabilir.", "; ".join(info.problems))]
+                        "safetensors header length larger than the file (not a safetensors file, or broken)", file,
+                        "This file cannot load as safetensors; a reader that trusts the length may still try to allocate that "
+                        "much memory.", "; ".join(info.problems))]
     if info.bomb:
-        return [Finding(MODULE, "safetensors.header-bomb", Severity.HIGH, "safetensors başlığı aşırı büyük (bellek bombası)",
-                        file, "safetensors kütüphanesi 100 MB üstü başlığı reddeder; başka okuyucular belleği tüketebilir.",
+        return [Finding(MODULE, "safetensors.header-bomb", Severity.HIGH, "safetensors header far too large (memory bomb)",
+                        file, "The safetensors library rejects headers over 100 MB; other readers may run out of memory.",
                         "; ".join(info.problems))]
     if info.unread:
-        return [Finding(MODULE, "safetensors.header-large", Severity.MEDIUM, "safetensors başlığı olağandışı büyük", file,
-                        "Okuma sınırının üstünde olduğu için incelenmedi.", "; ".join(info.problems))]
+        return [Finding(MODULE, "safetensors.header-large", Severity.MEDIUM, "safetensors header unusually large", file,
+                        "Not inspected because it is above the read limit.", "; ".join(info.problems))]
     if info.problems:
-        return [Finding(MODULE, "safetensors.inconsistent", Severity.MEDIUM, "safetensors başlığı tutarsız", file,
-                        "Tensör ofsetleri, boyutları ya da tipleri dosyayla uyuşmuyor; bozuk ya da elle oynanmış dosya.",
+        return [Finding(MODULE, "safetensors.inconsistent", Severity.MEDIUM, "safetensors header inconsistent", file,
+                        "Tensor offsets, sizes or types do not match the file; a broken or hand-edited file.",
                         "; ".join(info.problems[:10]) + (f" … (+{len(info.problems) - 10})" if len(info.problems) > 10 else ""))]
     return []

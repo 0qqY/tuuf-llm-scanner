@@ -39,72 +39,72 @@ class SafetensorsInfo:
 def read_safetensors(f: BinaryIO, size: int, max_read: int = 64 * 1024 * 1024) -> SafetensorsInfo:
     head = f.read(8)
     if len(head) != 8:
-        raise SafetensorsError("dosya 8 bayttan kısa")
+        raise SafetensorsError("file shorter than 8 bytes")
     n = struct.unpack("<Q", head)[0]
     info = SafetensorsInfo(n)
     if n > HEADER_BOMB:
         info.bomb = True
         info.beyond_file = n > size - 8
-        info.problems.append(f"başlık uzunluğu {n} bayt (sınır {HEADER_BOMB}); okunmadı")
+        info.problems.append(f"header length {n} bytes (limit {HEADER_BOMB}); not read")
         return info
     if n > size - 8:
-        raise SafetensorsError(f"başlık uzunluğu {n} bayt, dosya {size} bayt")
+        raise SafetensorsError(f"header length {n} bytes, file {size} bytes")
     if n > max_read:
         info.unread = True
-        info.problems.append(f"başlık {n} bayt, okuma sınırı {max_read}; incelenmedi")
+        info.problems.append(f"header {n} bytes, read limit {max_read}; not inspected")
         return info
     raw = f.read(n)
     if len(raw) != n:
-        raise SafetensorsError("başlık okunamadı")
+        raise SafetensorsError("header could not be read")
     try:
         header = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as err:
-        raise SafetensorsError(f"başlık JSON değil: {err}") from err
+        raise SafetensorsError(f"header is not JSON: {err}") from err
     if not isinstance(header, dict):
-        raise SafetensorsError("başlık bir JSON nesnesi değil")
+        raise SafetensorsError("header is not a JSON object")
     meta = header.pop("__metadata__", None)
     if meta is not None:
         if isinstance(meta, dict):
             info.metadata = {str(k): v for k, v in meta.items()}
             bad = [k for k, v in meta.items() if not isinstance(v, str)]
             if bad:
-                info.problems.append(f"__metadata__ içinde dizgi olmayan değerler: {bad[:5]}")
+                info.problems.append(f"non-string values in __metadata__: {bad[:5]}")
         else:
-            info.problems.append("__metadata__ bir nesne değil")
+            info.problems.append("__metadata__ is not an object")
     data_size = size - 8 - n
     ranges = []
     for name, t in header.items():
         if not isinstance(t, dict):
-            info.problems.append(f"{name}: tensör kaydı nesne değil")
+            info.problems.append(f"{name}: tensor entry is not an object")
             continue
         dtype, shape, offs = t.get("dtype"), t.get("shape"), t.get("data_offsets")
         if dtype not in DTYPE_BITS:
-            info.problems.append(f"{name}: bilinmeyen dtype {dtype!r}")
+            info.problems.append(f"{name}: unknown dtype {dtype!r}")
             continue
         if not (isinstance(shape, list) and all(isinstance(d, int) and d >= 0 for d in shape)):
-            info.problems.append(f"{name}: geçersiz shape {shape!r}")
+            info.problems.append(f"{name}: invalid shape {shape!r}")
             continue
         if not (isinstance(offs, list) and len(offs) == 2 and all(isinstance(o, int) for o in offs)):
-            info.problems.append(f"{name}: geçersiz data_offsets {offs!r}")
+            info.problems.append(f"{name}: invalid data_offsets {offs!r}")
             continue
         begin, end = offs
         if not 0 <= begin <= end <= data_size:
-            info.problems.append(f"{name}: ofsetler [{begin}, {end}] veri alanının ({data_size} bayt) dışında")
+            info.problems.append(f"{name}: offsets [{begin}, {end}] outside the data area ({data_size} bytes)")
             continue
         expected = (prod(shape) * DTYPE_BITS[dtype] + 7) // 8
         if end - begin != expected:
-            info.problems.append(f"{name}: {end - begin} bayt, {dtype}{shape} için {expected} olmalı")
+            info.problems.append(f"{name}: {end - begin} bytes, {dtype}{shape} needs {expected}")
         ranges.append((begin, end, name))
     info.tensors = len(ranges)
     ranges.sort()
     cursor = 0
     for begin, end, name in ranges:
         if begin < cursor:
-            info.problems.append(f"{name}: başka bir tensörle örtüşüyor")
+            info.problems.append(f"{name}: overlaps another tensor")
         elif begin > cursor:
-            info.problems.append(f"{name}: önünde {begin - cursor} baytlık boşluk var")
+            info.problems.append(f"{name}: gap of {begin - cursor} bytes before it")
         cursor = max(cursor, end)
     if ranges and cursor != data_size:
-        info.problems.append(f"veri alanı {data_size} bayt, tensörler {cursor} baytta bitiyor "
-                             f"({data_size - cursor} bayt açıklanamıyor)")
+        info.problems.append(f"data area {data_size} bytes, tensors end at {cursor} bytes "
+                             f"({data_size - cursor} bytes unaccounted for)")
     return info

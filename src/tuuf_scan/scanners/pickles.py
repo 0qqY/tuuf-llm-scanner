@@ -228,7 +228,7 @@ class _Capped(io.RawIOBase):
     def readinto(self, b) -> int:
         want = min(len(b), self.cap - self.n)
         if want <= 0:
-            raise EOFError(f"{self.cap} bayt sınırına ulaşıldı")
+            raise EOFError(f"reached the {self.cap}-byte limit")
         data = self.f.read(want)
         b[: len(data)] = data
         self.n += len(data)
@@ -327,11 +327,11 @@ def scan_stream(stream: BinaryIO, label: str, result: PickleResult, max_pickles:
                     stack.append(arg if n in STRING_OPS else None)
             result.pickles += 1
         except EOFError as err:
-            result.errors.append(f"{label}: pickle yarıda kesildi ya da sınır aşıldı ({err})")
+            result.errors.append(f"{label}: pickle cut short or past the limit ({err})")
             return
         except Exception as err:  # noqa: BLE001 - genops raises ValueError and others on bad opcodes
             if result.pickles == 0:
-                result.errors.append(f"{label}: pickle çözümlenemedi: {err}")
+                result.errors.append(f"{label}: pickle could not be parsed: {err}")
             return
 
 
@@ -348,21 +348,21 @@ def _npy_header(f: BinaryIO) -> dict | None:
     else:
         n = struct.unpack("<I", f.read(4))[0]
     if n > 1 << 20:
-        raise ValueError("npy başlığı çok büyük")
+        raise ValueError("npy header too large")
     try:
         header = ast.literal_eval(f.read(n).decode("latin-1"))
     except (ValueError, SyntaxError) as err:
-        raise ValueError(f"npy başlığı okunamadı: {err}") from err
+        raise ValueError(f"npy header could not be read: {err}") from err
     return header if isinstance(header, dict) else None
 
 
 def _scan_npy(f: BinaryIO, label: str, result: PickleResult) -> None:
     header = _npy_header(f)
     if header is None:
-        result.errors.append(f"{label}: npy imzası yok")
+        result.errors.append(f"{label}: no npy magic")
         return
     if "O" in str(header.get("descr", "")):
-        result.notes.append(f"{label}: object dtype (np.load(allow_pickle=True) gerekir)")
+        result.notes.append(f"{label}: object dtype (needs np.load(allow_pickle=True))")
         scan_stream(io.BufferedReader(_Capped(f, MAX_PICKLE)), label, result)
 
 
@@ -375,21 +375,21 @@ def scan_file(f: BinaryIO, size: int, name: str) -> PickleResult:
         try:
             zf = zipfile.ZipFile(f)
         except zipfile.BadZipFile as err:
-            result.errors.append(f"{name}: zip okunamadı: {err}")
+            result.errors.append(f"{name}: zip could not be read: {err}")
             return result
         infos = zf.infolist()
         if len(infos) > MAX_ZIP_MEMBERS:
-            result.errors.append(f"{name}: {len(infos)} zip üyesi, sınır {MAX_ZIP_MEMBERS}")
+            result.errors.append(f"{name}: {len(infos)} zip members, limit {MAX_ZIP_MEMBERS}")
             return result
         members = [i for i in infos if i.filename.endswith(".pkl")]
         npys = [i for i in infos if i.filename.endswith(".npy")]
         if any(i.filename.split("/", 1)[-1].startswith("code/") for i in infos):
-            result.notes.append(f"{name}: TorchScript arşivi (code/ klasörü): torch.jit.load içindeki kodu çalıştırır")
+            result.notes.append(f"{name}: TorchScript archive (code/ folder): torch.jit.load runs the code inside")
         if not members and not npys:
-            result.notes.append(f"{name}: zip içinde pickle yok")
+            result.notes.append(f"{name}: no pickle inside the zip")
         for info in members:
             if info.file_size > MAX_PICKLE:
-                result.errors.append(f"{name}/{info.filename}: {info.file_size} bayt, sınır {MAX_PICKLE}; taranmadı")
+                result.errors.append(f"{name}/{info.filename}: {info.file_size} bytes, limit {MAX_PICKLE}; not scanned")
                 continue
             with zf.open(info) as m:
                 data = m.read(MAX_PICKLE + 1)
@@ -406,9 +406,9 @@ def scan_file(f: BinaryIO, size: int, name: str) -> PickleResult:
         scan_stream(io.BufferedReader(_Capped(f, MAX_PICKLE)), name, result)
         return result
     if magic[:2] in (b"\x1f\x8b", b"x\x9c", b"x\x01", b"x\xda") or magic[:4] in (b"\x04\x22\x4d\x18", b"\x28\xb5\x2f\xfd"):
-        result.errors.append(f"{name}: sıkıştırılmış dosya (gzip/zlib/lz4/zstd); içindeki pickle taranmadı")
+        result.errors.append(f"{name}: compressed file (gzip/zlib/lz4/zstd); the pickle inside was not scanned")
         return result
-    result.notes.append(f"{name}: pickle/zip/npy imzası yok, pickle olarak taranmadı")
+    result.notes.append(f"{name}: no pickle/zip/npy magic, not scanned as a pickle")
     return result
 
 
@@ -432,48 +432,48 @@ def findings_for(result: PickleResult, file: str) -> list[Finding]:
 
     if methods:
         out.append(Finding(MODULE, "pickle.getattr-method", Severity.MEDIUM,
-                           "Pickle bir sınıfın yöntemini getattr ile alıyor", file,
-                           "getattr her seferinde zararsız bir sınıf ve sıradan bir yöntem adıyla çağrılıyor "
-                           f"({', '.join(sorted(GETATTR_METHODS))}); Ultralytics YOLO dosyaları böyle kaydedilir. Yine de "
-                           "pickle yüklemek o sınıfın kütüphanesini çalıştırır; safetensors tercih edin.",
+                           "Pickle fetches a class method with getattr", file,
+                           "Every getattr call uses a harmless class and an ordinary method name "
+                           f"({', '.join(sorted(GETATTR_METHODS))}); Ultralytics YOLO files are saved like this. Still, "
+                           "loading the pickle runs that class's library; prefer safetensors.",
                            names(methods), methods[0].where))
 
     if helpers:
         out.append(Finding(MODULE, "pickle.known-call", Severity.LOW,
-                           "Pickle getattr/dill/operator çağrısını zararsız bağımsız değişkenlerle kullanıyor", file,
-                           "Her çağrının bağımsız değişkeni biliniyor: bir kütüphane enum üyesi (InterpolationMode."
-                           "BILINEAR), dill'in yerleşik tip adı (dict, list) ya da typing aboneliği (Dict[str, int]). "
-                           "Başka bir adla yapılan çağrı yine KRİTİK sayılır.", names(helpers), helpers[0].where))
+                           "Pickle uses getattr/dill/operator calls with harmless arguments", file,
+                           "Every call has a known argument: a library enum member (InterpolationMode."
+                           "BILINEAR), a dill built-in type name (dict, list) or a typing subscript (Dict[str, int]). "
+                           "A call with any other name is still CRITICAL.", names(helpers), helpers[0].where))
     if Severity.CRITICAL in by_sev:
         imps = by_sev[Severity.CRITICAL]
         out.append(Finding(MODULE, "pickle.code-exec", Severity.CRITICAL,
-                           "Pickle yüklenirken kod çalıştırabilecek bir şey içe aktarıyor", file,
-                           "torch.load(weights_only=False), pickle.load ya da joblib.load bu dosyayı açarsa bu çağrılar "
-                           "çalışır. Dosyayı yüklemeyin; safetensors sürümünü kullanın.", names(imps), imps[0].where))
+                           "Pickle imports something that can run code when it loads", file,
+                           "If torch.load(weights_only=False), pickle.load or joblib.load opens this file, these calls "
+                           "run. Do not load the file; use a safetensors version.", names(imps), imps[0].where))
     if Severity.HIGH in by_sev:
         imps = by_sev[Severity.HIGH]
-        out.append(Finding(MODULE, "pickle.nested-load", Severity.HIGH, "Pickle içinde ikinci bir yükleme (iç içe pickle)",
-                           file, "Gömülü bayt dizisi ayrıca yüklenir; içi bu taramada görülmez.", names(imps),
+        out.append(Finding(MODULE, "pickle.nested-load", Severity.HIGH, "A second load inside the pickle (nested pickle)",
+                           file, "The embedded bytes are loaded separately; this scan cannot see inside them.", names(imps),
                            imps[0].where))
     if Severity.MEDIUM in by_sev:
         imps = by_sev[Severity.MEDIUM]
-        out.append(Finding(MODULE, "pickle.unknown-import", Severity.MEDIUM, "Pickle bilinmeyen bir şey içe aktarıyor", file,
-                           "Ağırlık dosyalarında beklenen tensör/sözlük yapıları dışında. Yüklenince çağrılabilir.",
+        out.append(Finding(MODULE, "pickle.unknown-import", Severity.MEDIUM, "Pickle imports something unknown", file,
+                           "Outside the tensor/dict structures expected in weight files. It can be called on load.",
                            names(imps), imps[0].where))
     if result.unresolved:
-        out.append(Finding(MODULE, "pickle.unresolved-import", Severity.MEDIUM, "Pickle'da adı çözülemeyen içe aktarma",
-                           file, "STACK_GLOBAL'in modül ya da ad dizgisi yığından izlenemedi; gizleme denemesi olabilir.",
+        out.append(Finding(MODULE, "pickle.unresolved-import", Severity.MEDIUM, "Pickle import whose name could not be resolved",
+                           file, "The module or name string of STACK_GLOBAL could not be traced on the stack; may be an attempt to hide it.",
                            ", ".join(result.unresolved[:10]), result.unresolved[0]))
     if Severity.LOW in by_sev:
         imps = by_sev[Severity.LOW]
-        out.append(Finding(MODULE, "pickle.library-import", Severity.LOW, "Pickle bir kütüphane sınıfı içe aktarıyor", file,
-                           "Örneğin training_args.bin'deki TrainingArguments. Yüklemek o kütüphaneyi ve kurucusunu "
-                           "çalıştırır; ağırlık için gerekli değildir.", names(imps), imps[0].where))
+        out.append(Finding(MODULE, "pickle.library-import", Severity.LOW, "Pickle imports a library class", file,
+                           "For example TrainingArguments in training_args.bin. Loading it runs that library and its constructor; "
+                           "it is not needed for the weights.", names(imps), imps[0].where))
     if result.imports or result.pickles:
-        out.append(Finding(MODULE, "pickle.format", Severity.INFO, "Pickle tabanlı dosya", file,
-                           f"{result.pickles} pickle, {len(result.imports)} içe aktarma. Pickle biçimi yüklenirken kod "
-                           "çalıştırabilir; mümkünse safetensors kullanın.", "", ""))
+        out.append(Finding(MODULE, "pickle.format", Severity.INFO, "Pickle-based file", file,
+                           f"{result.pickles} pickles, {len(result.imports)} imports. The pickle format can run code when it "
+                           "loads; use safetensors where possible.", "", ""))
     for note in result.notes:
         if "object dtype" in note or "TorchScript" in note:
-            out.append(Finding(MODULE, "pickle.note", Severity.LOW, "Pickle ya da kod içeren dizi/arşiv", file, note))
+            out.append(Finding(MODULE, "pickle.note", Severity.LOW, "Array or archive holding pickles or code", file, note))
     return out

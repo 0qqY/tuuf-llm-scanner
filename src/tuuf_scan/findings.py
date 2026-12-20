@@ -18,8 +18,8 @@ class Severity(IntEnum):
         return self.name.lower()
 
     @property
-    def tr(self) -> str:
-        return {0: "BİLGİ", 1: "DÜŞÜK", 2: "ORTA", 3: "YÜKSEK", 4: "KRİTİK"}[int(self)]
+    def display(self) -> str:
+        return self.name
 
 
 @dataclass
@@ -53,11 +53,11 @@ class FileRecord:
 
 
 VERDICTS = {
-    "evidence": "KANIT BULUNDU",
-    "suspicious": "ŞÜPHELİ",
-    "nothing_found": "BİLİNEN YÖNTEMLERLE BİR ŞEY BULUNAMADI",
-    "incomplete": "TARAMA TAMAMLANAMADI",
-    "failed": "TARAMA YAPILAMADI",
+    "evidence": "EVIDENCE FOUND",
+    "suspicious": "SUSPICIOUS",
+    "nothing_found": "NOTHING FOUND WITH KNOWN METHODS",
+    "incomplete": "SCAN INCOMPLETE",
+    "failed": "SCAN FAILED",
 }
 
 
@@ -95,9 +95,9 @@ class Report:
         return {"nothing_found": 0, "suspicious": 1, "evidence": 2, "incomplete": 3, "failed": 3}[self.verdict]
 
     def counts(self) -> dict[str, int]:
-        out = {s.tr: 0 for s in sorted(Severity, reverse=True)}
+        out = {s.display: 0 for s in sorted(Severity, reverse=True)}
         for f in self.findings:
-            out[f.severity.tr] += 1
+            out[f.severity.display] += 1
         return out
 
     def sorted_findings(self) -> list[Finding]:

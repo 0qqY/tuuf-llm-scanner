@@ -83,13 +83,13 @@ def _severity(h: Hidden, kind: str, text: str = "") -> Severity:
 
 
 TITLES = {
-    "tag": "Görünmez Unicode TAG karakterleriyle gizlenmiş metin",
-    "variation": "Varyasyon seçicileriyle gizlenmiş veri",
-    "bidi": "Metnin görünen sırasını değiştiren (bidi) karakterler",
-    "zero_width": "Sıfır genişlikli görünmez karakterler",
-    "ansi": "Terminal kaçış dizileri (ANSI)",
-    "bom": "Metnin ortasında BOM karakteri",
-    "lookalike": "Latin ve Kiril/Yunan harflerini karıştıran sözcük",
+    "tag": "Text hidden in invisible Unicode TAG characters",
+    "variation": "Data hidden in variation selectors",
+    "bidi": "Characters that change the displayed order of text (bidi)",
+    "zero_width": "Invisible zero-width characters",
+    "ansi": "Terminal escape sequences (ANSI)",
+    "bom": "BOM character in the middle of the text",
+    "lookalike": "Word mixing Latin with Cyrillic/Greek letters",
 }
 
 
@@ -106,17 +106,17 @@ def scan_text(text: str, file: str, kind: str = "text", where: str = "") -> list
         if cat == "zero_width" and len(hits) > MANY_ZERO_WIDTH:
             sev = max(sev, Severity.MEDIUM)  # scattered one by one, so many that they can still encode a message
         lines = sorted({line_of(text, h.start) for h in hits})
-        loc = (f"{where} · " if where else "") + "satır " + ", ".join(map(str, lines[:10])) + (" …" if len(lines) > 10 else "")
+        loc = (f"{where} · " if where else "") + "line " + ", ".join(map(str, lines[:10])) + (" …" if len(lines) > 10 else "")
         decoded = [h.decoded for h in hits if h.decoded]
         if decoded:
-            evidence = "çözülen gizli metin: " + " | ".join(decoded)
+            evidence = "decoded hidden text: " + " | ".join(decoded)
         elif cat == "lookalike":
             evidence = ", ".join(h.text for h in hits[:10])
         else:
             h = hits[0]
             evidence = show(text[max(0, h.start - 60): h.start + len(h.text) + 60])
-        detail = f"{len(hits)} yer. Okuyan kişi görmez, model ve araçlar okur."
+        detail = f"{len(hits)} place{'s' if len(hits) != 1 else ''}. A person reading does not see them; models and tools do."
         if cat == "lookalike":
-            detail = f"{len(hits)} sözcük. Desen ve filtreleri atlatmak için kullanılır."
+            detail = f"{len(hits)} word{'s' if len(hits) != 1 else ''}. Used to slip past patterns and filters."
         out.append(Finding(MODULE, f"hidden.{cat}", sev, TITLES[cat], file, detail, clip(evidence, 1200), loc))
     return out

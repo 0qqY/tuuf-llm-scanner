@@ -66,7 +66,7 @@ def test_trigger_that_drops_user_content():
         "{% else %}{{ '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>\n' }}{% endif %}"
         "{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}")
     trig = by_rule(run_template(src), "template.trigger")
-    assert trig and "kaybolan" in trig[0].evidence
+    assert trig and "lost content" in trig[0].evidence
 
 
 def test_date_trigger_is_found():
@@ -283,7 +283,7 @@ def test_documented_mode_switch_stays_high_without_a_classifier():
     # Decision of 4 Dec: without the classifier there is no second opinion, so a known switch word is only noted.
     trig = by_rule(run_template(MODE_SWITCH, classifier=None), "template.trigger")
     assert max(t.severity for t in trig) == Severity.HIGH
-    assert any("akıl yürütme anahtarı" in t.detail for t in trig)
+    assert any("reasoning switch" in t.detail for t in trig)
 
 
 def test_undocumented_trigger_stays_high_without_a_classifier():

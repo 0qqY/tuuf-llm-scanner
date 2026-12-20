@@ -66,7 +66,7 @@ class OnnxClassifier:
             import onnxruntime as ort
             from tokenizers import Tokenizer
         except ImportError as err:
-            raise MLError("ML katmanı için: pip install 'tuuf-llm-scanner[ml]'") from err
+            raise MLError("for the ML layer: pip install 'tuuf-llm-scanner[ml]'") from err
         d = Path(model_dir)
         # Some repos keep the ONNX export, tokenizer and config together in onnx/ (protectai), others at the root.
         if (d / "onnx" / "tokenizer.json").is_file() and (d / "onnx" / "config.json").is_file():
@@ -76,12 +76,12 @@ class OnnxClassifier:
         weights = d / "onnx" / ("model_quantized.onnx" if quantized else "model.onnx")
         for f in (weights, meta_dir / "tokenizer.json", meta_dir / "config.json"):
             if not f.is_file():
-                raise MLError(f"model dosyası yok: {f}")
+                raise MLError(f"no model file: {f}")
         config = json.loads((meta_dir / "config.json").read_text("utf-8"))
         id2label = {int(k): v for k, v in (config.get("id2label") or {}).items()}
         hits = [i for i, label in id2label.items() if INJECTION_LABEL.search(str(label))]
         if not hits:
-            raise MLError(f"injection etiketi bulunamadı: {id2label}")
+            raise MLError(f"no injection label: {id2label}")
         self.injection_index = hits[0]
         self.name = name or d.name
         self.tokenizer = Tokenizer.from_file(str(meta_dir / "tokenizer.json"))
@@ -139,12 +139,12 @@ def load_classifier(spec: str, token: str | None = None, quantized: bool = False
     try:
         from huggingface_hub import snapshot_download
     except ImportError as err:
-        raise MLError("huggingface_hub gerekli") from err
+        raise MLError("huggingface_hub is required") from err
     weights = "onnx/model_quantized.onnx" if quantized else "onnx/model.onnx"
     patterns = ["config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", weights,
                 "onnx/config.json", "onnx/tokenizer.json", "onnx/special_tokens_map.json", "onnx/tokenizer_config.json"]
     try:
         path = snapshot_download(spec, allow_patterns=patterns, token=token or os.environ.get("HF_TOKEN") or None)
     except Exception as err:  # noqa: BLE001
-        raise MLError(f"{spec} indirilemedi: {err}") from err
+        raise MLError(f"{spec} could not be downloaded: {err}") from err
     return OnnxClassifier(path, name=spec, quantized=quantized)

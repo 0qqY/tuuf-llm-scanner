@@ -35,7 +35,7 @@ def test_clean_repo_exit_0(tmp_path, capsys):
     make_repo(tmp_path)
     code = main([str(tmp_path), "--ml", "off", "-q"])
     out = capsys.readouterr().out
-    assert code == 0 and "BİLİNEN YÖNTEMLERLE BİR ŞEY BULUNAMADI" in out
+    assert code == 0 and "NOTHING FOUND WITH KNOWN METHODS" in out
 
 
 def test_malicious_pickle_exit_2(tmp_path, capsys):
@@ -74,7 +74,7 @@ def test_malicious_python_and_auto_map(tmp_path):
 
 def test_unparseable_target_is_exit_3(capsys):
     assert main(["not a repo!!", "--ml", "off", "-q"]) == 3
-    assert "TARAMA YAPILAMADI" in capsys.readouterr().out
+    assert "SCAN FAILED" in capsys.readouterr().out
 
 
 def test_unreadable_config_makes_scan_incomplete(tmp_path):

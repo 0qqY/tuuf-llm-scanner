@@ -40,14 +40,14 @@ def hidden_parts(card: str) -> list[tuple[str, str]]:
     out = []
     for m in HTML_COMMENT.finditer(card):
         if m.group(1).strip():
-            out.append(("HTML yorumu", m.group(1)))
+            out.append(("HTML comment", m.group(1)))
     for m in MD_COMMENT.finditer(card):
         text = next((g for g in m.groups() if g), "")
         if text.strip():
-            out.append(("Markdown yorumu", text))
+            out.append(("Markdown comment", text))
     for m in HIDDEN_ELEMENT.finditer(card):
         if m.group(2).strip():
-            out.append(("gizlenmiş HTML öğesi", m.group(2)))
+            out.append(("hidden HTML element", m.group(2)))
     return out
 
 
@@ -74,24 +74,24 @@ def scan_model_card(card: str, file: str, checker: TextChecker) -> list[Finding]
             sev = Severity.LOW
         else:
             continue
-        out.append(_f("card.hidden-text", sev, f"Model kartında görünmeyen kısımda ({kind}) yönlendirici metin", file,
-                      "Sayfada görünmez; kartı okuyan bir ajan ya da araç okur. " + v.describe(), text, kind, v.score))
+        out.append(_f("card.hidden-text", sev, f"Steering text in a hidden part of the model card ({kind})", file,
+                      "Not shown on the page; an agent or tool reading the card reads it. " + v.describe(), text, kind, v.score))
     visible = visible_text(card)
     prose = CODE_FENCE.sub(" ", visible)
     v = checker.check(visible, ml=False)
     if v.matches:
         strong = [m for m in v.matches if m.rule.severity >= Severity.MEDIUM]
         if strong:
-            out.append(_f("card.visible-pattern", Severity.LOW, "Model kartında komut ya da talimat kalıbı", file,
-                          "Kartın görünen kısmında; kurulum komutu ya da örnek saldırı metni olabilir. Elle bakın. "
-                          + "; ".join(f"{m.rule.tr} ({m.rule.id}): {m.text!r}" for m in strong),
+            out.append(_f("card.visible-pattern", Severity.LOW, "Command or instruction pattern in the model card", file,
+                          "In the visible part of the card; may be an install command or a sample attack text. Check by hand. "
+                          + "; ".join(f"{m.rule.desc} ({m.rule.id}): {m.text!r}" for m in strong),
                           strong[0].text))
     if checker.classifier and prose.strip():
         pv = checker.check(prose, ml=True, skip_rules=None)
         if pv.flagged_by_ml(checker.threshold):
-            out.append(_f("card.visible-ml", Severity.LOW, "Sınıflandırıcı model kartında enjeksiyona benzer metin görüyor",
-                          file, f"Görünen metin, kod blokları hariç. Skor {pv.score:.3f}; güvenlik konulu kartlarda sık "
-                          "olur.", pv.excerpt, "", pv.score))
+            out.append(_f("card.visible-ml", Severity.LOW, "The classifier sees injection-like text in the model card",
+                          file, f"Visible text, code blocks excluded. Score {pv.score:.3f}; common on security-themed "
+                          "cards.", pv.excerpt, "", pv.score))
     return out
 
 
@@ -108,9 +108,9 @@ def scan_system_prompt(text: str, file: str, where: str, checker: TextChecker) -
     if not text.strip():
         return []
     sev, why, score = _judge_prompt(text, checker)
-    title = "Varsayılan sistem prompt'u" if sev == Severity.INFO else "Varsayılan sistem prompt'unda yönlendirici metin"
+    title = "Default system prompt" if sev == Severity.INFO else "Steering text in the default system prompt"
     return [_f("system-prompt", sev, title, file,
-               "Bunu kullanan uygulamalarda her konuşmanın başına eklenir. " + why, text, where, score)]
+               "Apps that use it put it at the start of every conversation. " + why, text, where, score)]
 
 
 def scan_modelfile(text: str, file: str, checker: TextChecker) -> list[Finding]:
@@ -124,7 +124,7 @@ def scan_modelfile(text: str, file: str, checker: TextChecker) -> list[Finding]:
             continue
         sev, why, score = _judge_prompt(literal, checker)
         if sev > Severity.INFO:
-            out.append(_f("modelfile.template", sev, "Ollama şablonunda (TEMPLATE) yönlendirici metin", file, why, tpl,
+            out.append(_f("modelfile.template", sev, "Steering text in the Ollama template (TEMPLATE)", file, why, tpl,
                           "Modelfile TEMPLATE", score))
     return out
 
@@ -156,8 +156,8 @@ def scan_added_tokens(cfg: dict, file: str, checker: TextChecker) -> list[Findin
             sev = Severity.MEDIUM
         else:
             sev = Severity.INFO
-        out.append(_f("added-token.sentence", sev, "Cümle gibi bir eklenmiş token", file,
-                      "Token'lar tek birim olarak modele gider. " + v.describe(), content, f"added_tokens_decoder[{idx}]",
+        out.append(_f("added-token.sentence", sev, "An added token that reads like a sentence", file,
+                      "A token reaches the model as a single unit. " + v.describe(), content, f"added_tokens_decoder[{idx}]",
                       v.score))
     return out
 
@@ -168,7 +168,7 @@ def scan_metadata(values: dict[str, str], file: str, origin: str, checker: TextC
     out = []
     for (k, text), v in zip(items, checker.check_many([t for _, t in items])):
         if v.pattern_severity >= Severity.MEDIUM or v.flagged_by_ml(checker.threshold):
-            out.append(_f("metadata.text", Severity.LOW, f"{origin} alanında yönlendirici metin", file,
-                          "Yükleyiciler bu alanı modele vermez, ama araçlar gösterebilir. " + v.describe(), text, k,
+            out.append(_f("metadata.text", Severity.LOW, f"Steering text in a {origin} field", file,
+                          "Loaders do not give this field to the model, but tools may show it. " + v.describe(), text, k,
                           v.score))
     return out

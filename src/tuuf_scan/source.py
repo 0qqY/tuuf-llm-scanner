@@ -104,7 +104,7 @@ class LocalSource(Source):
     def __init__(self, path: str | os.PathLike):
         p = Path(path).resolve()
         if not p.exists():
-            raise SourceError(f"yol bulunamadı: {path}")
+            raise SourceError(f"path not found: {path}")
         single = p.is_file()
         super().__init__(kind="local", target=str(p))
         self.root = p.parent if single else p
@@ -134,14 +134,14 @@ class LocalSource(Source):
     def _full(self, path: str) -> Path:
         full = (self.root / path).resolve()
         if not full.is_relative_to(self.root):
-            raise SourceError(f"repo dışına çıkan yol: {path}")
+            raise SourceError(f"path leaves the repo: {path}")
         return full
 
     def read(self, path: str, max_bytes: int) -> bytes:
         full = self._full(path)
         size = full.stat().st_size
         if size > max_bytes:
-            raise TooLarge(f"{path}: {size} bayt, sınır {max_bytes}")
+            raise TooLarge(f"{path}: {size} bytes, limit {max_bytes}")
         return full.read_bytes()
 
     def open(self, path: str, max_fetch: int = DEFAULT_MAX_FETCH, buffer_size: int = 1 << 20) -> BinaryIO:
@@ -183,7 +183,7 @@ class HttpRangeFile(io.RawIOBase):
             return 0
         n = min(len(b), self.size - self.pos)
         if self.fetched + n > self.max_fetch:
-            raise TooLarge(f"{self.name}: {self.max_fetch} bayttan fazlası okunacaktı")
+            raise TooLarge(f"{self.name}: would read more than {self.max_fetch} bytes")
         headers = dict(self.headers, Range=f"bytes={self.pos}-{self.pos + n - 1}")
         view = memoryview(b)
 
@@ -193,7 +193,7 @@ class HttpRangeFile(io.RawIOBase):
                 if r.status_code not in (200, 206):
                     raise SourceError(f"{self.name}: HTTP {r.status_code}")
                 if r.status_code == 200 and self.pos > 0:
-                    raise SourceError(f"{self.name}: sunucu range isteğini desteklemiyor")
+                    raise SourceError(f"{self.name}: the server does not support range requests")
                 got = 0
                 for chunk in r.iter_bytes():
                     take = min(len(chunk), n - got)
@@ -221,7 +221,7 @@ def parse_target(target: str) -> tuple[str, str | None]:
     if "@" in t:
         t, rev = t.split("@", 1)
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", t):
-        raise SourceError(f"repo kimliği anlaşılamadı: {target}")
+        raise SourceError(f"not a repo id: {target}")
     return t, rev
 
 
@@ -237,7 +237,7 @@ class HubSource(Source):
         try:
             info = with_retry(lambda: api.model_info(repo_id, revision=revision, files_metadata=True))
         except Exception as err:  # noqa: BLE001 - the hub client raises many types
-            raise SourceError(f"{repo_id}: repo bilgisi alınamadı: {err}") from err
+            raise SourceError(f"{repo_id}: could not get repo info: {err}") from err
         super().__init__(kind="hub", target=repo_id, revision=revision, commit=info.sha)
         self.repo_id = repo_id
         self.card_data = info.card_data.to_dict() if info.card_data else {}
@@ -264,22 +264,22 @@ class HubSource(Source):
     def read(self, path: str, max_bytes: int) -> bytes:
         e = self.entry(path)
         if e is None:
-            raise SourceError(f"dosya yok: {path}")
+            raise SourceError(f"no such file: {path}")
         if e.size > max_bytes:
-            raise TooLarge(f"{path}: {e.size} bayt, sınır {max_bytes}")
+            raise TooLarge(f"{path}: {e.size} bytes, limit {max_bytes}")
         r = with_retry(lambda: self._session.get(self._url(path), headers=self._headers, follow_redirects=True,
                                                  timeout=60))
         if r.status_code != 200:
             raise SourceError(f"{path}: HTTP {r.status_code}")
         data = r.content
         if len(data) > max_bytes:
-            raise TooLarge(f"{path}: {len(data)} bayt, sınır {max_bytes}")
+            raise TooLarge(f"{path}: {len(data)} bytes, limit {max_bytes}")
         return data
 
     def open(self, path: str, max_fetch: int = DEFAULT_MAX_FETCH, buffer_size: int = 1 << 20) -> BinaryIO:
         e = self.entry(path)
         if e is None:
-            raise SourceError(f"dosya yok: {path}")
+            raise SourceError(f"no such file: {path}")
         raw = HttpRangeFile(self._url(path), e.size, self._headers, self._session, max_fetch, path)
         return io.BufferedReader(raw, buffer_size=buffer_size)
 

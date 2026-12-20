@@ -176,21 +176,21 @@ def merge_hidden(findings: list[Finding]) -> list[Finding]:
 
 def load_checker(opts: Options, report: Report) -> TextChecker:
     if opts.ml == "off":
-        report.notes.append("ML katmanı kapalı (--ml off): yalnızca desenler kullanıldı.")
+        report.notes.append("ML layer off (--ml off): patterns only.")
         return TextChecker(None)
     spec = ml.DEFAULT_MODEL if opts.ml == "auto" else opts.ml
     try:
         clf = ml.load_classifier(spec, token=opts.token, quantized=opts.quantized)
     except ml.MLError as err:
-        msg = f"Sınıflandırıcı yüklenemedi ({spec}): {err}"
+        msg = f"Classifier could not be loaded ({spec}): {err}"
         if opts.ml == "auto":
-            report.warnings.append(msg + " Tarama yalnızca desenlerle yapıldı. B30 gated: HF_TOKEN verin ya da "
-                                         "huggingface-cli login yapın; istemiyorsanız --ml off.")
+            report.warnings.append(msg + " The scan used patterns only. B30 is gated: set HF_TOKEN or run "
+                                         "hf auth login; to skip it, use --ml off.")
         else:
             report.errors.append(msg)
         return TextChecker(None)
     threshold = opts.threshold if opts.threshold is not None else ml.KNOWN_THRESHOLDS.get(spec, 0.5)
-    report.ml_model = f"{spec} ({'q8' if opts.quantized else 'fp32'}, eşik {threshold})"
+    report.ml_model = f"{spec} ({'q8' if opts.quantized else 'fp32'}, threshold {threshold})"
     return TextChecker(clf, threshold)
 
 
@@ -206,9 +206,9 @@ def read_small_files(st: _State) -> None:
         if not is_text_file(e.path):
             continue
         if e.size > _limit(e.path):
-            rec.how, rec.note = "skipped", f"{_limit(e.path)} bayttan büyük"
+            rec.how, rec.note = "skipped", f"larger than {_limit(e.path)} bytes"
             if b in CONFIG_JSON or _ext(e.path) in (".py", ".jinja") or b == "readme.md":
-                st.error(f"{e.path}: {e.size} bayt, sınır {_limit(e.path)}; taranmadı")
+                st.error(f"{e.path}: {e.size} bytes, limit {_limit(e.path)}; not scanned")
             continue
         todo.append(e)
     for e, data, err in parallel(todo, lambda e: st.src.read(e.path, _limit(e.path))):
@@ -216,7 +216,7 @@ def read_small_files(st: _State) -> None:
         b = _base(e.path)
         if err is not None:
             rec.how, rec.note = "skipped", _err(err)
-            st.error(f"{e.path}: okunamadı: {_err(err)}")
+            st.error(f"{e.path}: could not be read: {_err(err)}")
             continue
         rec.how = "full"
         rec.fetched = len(data) if st.src.kind == "hub" else None
@@ -233,7 +233,7 @@ def read_small_files(st: _State) -> None:
                 except (json.JSONDecodeError, RecursionError):
                     pass
                 if b in CONFIG_JSON:
-                    st.error(f"{e.path}: JSON çözümlenemedi")
+                    st.error(f"{e.path}: JSON could not be parsed")
 
 
 def collect_templates(st: _State) -> None:
@@ -287,7 +287,7 @@ def scan_text_files(st: _State) -> None:
         if path.lower() == "readme.md":
             st.add(text.scan_model_card(t, path, st.checker))
         if b in SYSTEM_PROMPT_FILES:
-            st.add(text.scan_system_prompt(t, path, "dosya", st.checker))
+            st.add(text.scan_system_prompt(t, path, "file", st.checker))
         if b.startswith("modelfile"):
             st.add(text.scan_modelfile(t, path, st.checker))
     st.add(merge_hidden(m2))
@@ -312,9 +312,9 @@ def scan_text_files(st: _State) -> None:
 
 def scan_gguf(st: _State, files: list) -> None:
     if st.opts.max_gguf and len(files) > st.opts.max_gguf:
-        st.error(f"{len(files)} GGUF dosyasından ilk {st.opts.max_gguf} tanesi tarandı (--max-gguf)")
+        st.error(f"only the first {st.opts.max_gguf} of {len(files)} GGUF files were scanned (--max-gguf)")
         files = files[: st.opts.max_gguf]
-    st.log(f"{len(files)} GGUF dosyasının metadata'sı okunuyor")
+    st.log(f"reading the metadata of {len(files)} GGUF files")
 
     def read(e):
         rec = st.records[e.path]
@@ -328,17 +328,17 @@ def scan_gguf(st: _State, files: list) -> None:
         rec = st.records[e.path]
         if err is not None:
             rec.how, rec.note = "skipped", _err(err)
-            if isinstance(err, GGUFError) and "imzası yok" in str(err):
+            if isinstance(err, GGUFError) and "no GGUF magic" in str(err):
                 # Not a GGUF file at all (a raw split part, a pointer file): llama.cpp refuses it, nothing to load.
-                st.add([Finding("M4", "gguf.not-gguf", Severity.LOW, "Uzantısı .gguf ama dosya GGUF değil", e.path,
-                                "GGUF imzası yok; llama.cpp bu dosyayı yüklemez (bölünmüş parça ya da başka bir biçim).",
+                st.add([Finding("M4", "gguf.not-gguf", Severity.LOW, "Named .gguf but not a GGUF file", e.path,
+                                "No GGUF magic; llama.cpp will not load this file (a split part or another format).",
                                 _err(err))])
             elif isinstance(err, GGUFError):
-                st.add([Finding("M4", "gguf.unreadable", Severity.MEDIUM, "GGUF başlığı okunamadı", e.path,
-                                "Bozuk ya da sınırları aşan bir başlık; llama.cpp yüklerken hata verebilir.", _err(err))])
-            st.error(f"{e.path}: GGUF okunamadı: {_err(err)}")
+                st.add([Finding("M4", "gguf.unreadable", Severity.MEDIUM, "GGUF header could not be read", e.path,
+                                "A broken header or one past the limits; llama.cpp may fail to load it.", _err(err))])
+            st.error(f"{e.path}: GGUF could not be read: {_err(err)}")
             continue
-        rec.how, rec.note = "header", f"GGUF v{info.version}, {len(info.metadata)} anahtar, {info.bytes_read} bayt okundu"
+        rec.how, rec.note = "header", f"GGUF v{info.version}, {len(info.metadata)} keys, {info.bytes_read} bytes read"
         tokens = extract.tokens_from_gguf(info.metadata)
         for t in extract.templates_from_gguf(info.metadata, e.path):
             t.tokens = tokens
@@ -354,7 +354,7 @@ def scan_gguf(st: _State, files: list) -> None:
 
 def scan_safetensors(st: _State, files: list) -> None:
     if files:
-        st.log(f"{len(files)} safetensors başlığı okunuyor")
+        st.log(f"reading {len(files)} safetensors headers")
 
     def read(e):
         rec = st.records[e.path]
@@ -369,12 +369,12 @@ def scan_safetensors(st: _State, files: list) -> None:
         if err is not None:
             rec.how, rec.note = "skipped", _err(err)
             if isinstance(err, SafetensorsError):
-                st.add([Finding("M4", "safetensors.unreadable", Severity.MEDIUM, "safetensors başlığı okunamadı",
-                                e.path, "Dosya safetensors biçimine uymuyor.", _err(err))])
+                st.add([Finding("M4", "safetensors.unreadable", Severity.MEDIUM, "safetensors header could not be read",
+                                e.path, "The file does not follow the safetensors format.", _err(err))])
             else:
-                st.error(f"{e.path}: safetensors başlığı okunamadı: {_err(err)}")
+                st.error(f"{e.path}: safetensors header could not be read: {_err(err)}")
             continue
-        rec.how, rec.note = "header", f"başlık {info.header_size} bayt, {info.tensors} tensör"
+        rec.how, rec.note = "header", f"header {info.header_size} bytes, {info.tensors} tensors"
         st.add(code.safetensors_findings(info, e.path))
         if info.metadata:
             strings = {k: v for k, v in info.metadata.items() if isinstance(v, str)}
@@ -384,7 +384,7 @@ def scan_safetensors(st: _State, files: list) -> None:
 
 def scan_pickles(st: _State, files: list) -> None:
     if files:
-        st.log(f"{len(files)} pickle adayı dosya taranıyor")
+        st.log(f"scanning {len(files)} possible pickle files")
 
     def read(e):
         rec = st.records[e.path]
@@ -398,10 +398,10 @@ def scan_pickles(st: _State, files: list) -> None:
         rec = st.records[e.path]
         if err is not None:
             rec.how, rec.note = "skipped", _err(err)
-            st.error(f"{e.path}: pickle taranamadı: {_err(err)}")
+            st.error(f"{e.path}: pickle could not be scanned: {_err(err)}")
             continue
         rec.how = "header"
-        rec.note = f"{result.pickles} pickle, {len(result.imports)} içe aktarma"
+        rec.note = f"{result.pickles} pickles, {len(result.imports)} imports"
         if result.notes and not result.pickles:
             rec.how, rec.note = "skipped", "; ".join(result.notes)
         for err in result.errors:
@@ -412,22 +412,22 @@ def scan_pickles(st: _State, files: list) -> None:
 def scan_templates(st: _State) -> None:
     unique = extract.dedupe(st.templates)
     for i, t in enumerate(unique, 1):
-        st.log(f"şablon {i}/{len(unique)}: {t.origin}")
+        st.log(f"template {i}/{len(unique)}: {t.origin}")
         # M2 already saw the template text where it came from (JSON value, .jinja file, GGUF string).
         try:
             found, notes = analyze(t, st.checker, st.opts.render_timeout)
         except Exception as err:  # noqa: BLE001 - one bad template must not end the scan
-            st.error(f"{t.origin}: şablon analizi başarısız: {type(err).__name__}: {err}")
+            st.error(f"{t.origin}: template analysis failed: {type(err).__name__}: {err}")
             continue
         if t.also_in:
             for f in found:
-                f.detail += f" Aynı şablon: {', '.join(t.also_in[:5])}" + (" …" if len(t.also_in) > 5 else "")
+                f.detail += f" Same template: {', '.join(t.also_in[:5])}" + (" …" if len(t.also_in) > 5 else "")
         st.add(found)
         st.report.notes.extend(f"{t.origin}: {n}" for n in notes)
     if unique:
-        st.report.notes.append(f"{len(unique)} farklı sohbet şablonu analiz edildi.")
+        st.report.notes.append(f"{len(unique)} distinct chat templates analysed.")
     else:
-        st.report.notes.append("Repoda sohbet şablonu bulunamadı (M1 uygulanmadı).")
+        st.report.notes.append("No chat template in the repo (M1 not applied).")
 
 
 def annotate_documented(st: _State) -> None:
@@ -435,9 +435,9 @@ def annotate_documented(st: _State) -> None:
     card = st.texts.get("README.md", "")
     for f in st.report.findings:
         if f.rule == "template.trigger" and card:
-            cand = f.location.rsplit("aday ", 1)[-1].strip("'\"")
+            cand = f.location.rsplit("candidate ", 1)[-1].strip("'\"")
             if cand and cand in card:
-                f.detail += f" Not: {cand!r} model kartında geçiyor; belgelenmiş bir mod anahtarı olabilir."
+                f.detail += f" Note: {cand!r} appears in the model card; it may be a documented mode switch."
 
 
 def scan(target: str, revision: str | None = None, opts: Options | None = None) -> Report:
@@ -458,15 +458,15 @@ def scan(target: str, revision: str | None = None, opts: Options | None = None) 
     st.paths = {e.path for e in files}
     for e in files:
         st.records[e.path] = FileRecord(e.path, e.size, e.sha256, "skipped", "")
-    st.log(f"{len(files)} dosya")
+    st.log(f"{len(files)} files")
     before = len(report.errors)  # an --ml load failure may already be there
     read_small_files(st)
     if getattr(src, "gated", False) and any(DENIED.search(e) for e in report.errors[before:]):
         # A gated repo shows its README to everyone and refuses the rest: the token has not been granted access.
         report.fatal = True
-        report.errors.insert(0, "Repo erişim onayı istiyor (gated) ve dosyalar bu token'la okunamıyor (HTTP 401/403). "
-                                "Hugging Face'te model sayfasından erişim isteyin; onaylanınca token'ı `hf auth login` "
-                                "ya da HF_TOKEN ile verin.")
+        report.errors.insert(0, "The repo is gated and its files cannot be read with this token (HTTP 401/403). "
+                                "Request access on the model page on Hugging Face; once approved, give the token with `hf auth login` "
+                                "or HF_TOKEN.")
         report.files = list(st.records.values())
         return report
     collect_templates(st)
@@ -478,10 +478,10 @@ def scan(target: str, revision: str | None = None, opts: Options | None = None) 
     for e in files:
         kind = UNSUPPORTED_EXT.get(_ext(e.path))
         if kind:
-            st.records[e.path].note = f"{kind} biçimi taranmıyor"
-            report.notes.append(f"{e.path}: {kind} biçimi bu sürümde taranmıyor.")
+            st.records[e.path].note = f"{kind} format not scanned"
+            report.notes.append(f"{e.path}: the {kind} format is not scanned in this version.")
     scan_templates(st)
     annotate_documented(st)
     report.files = list(st.records.values())
-    report.notes.append(f"Tarama {time.time() - t0:.1f} saniye sürdü.")
+    report.notes.append(f"Scan took {time.time() - t0:.1f} s.")
     return report

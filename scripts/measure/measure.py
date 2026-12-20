@@ -1,6 +1,6 @@
-"""Scan popular repos and write one JSON report per repo, plus a TSV line each to stdout (docs/olcum.md).
+"""Scan popular repos and write one JSON report per repo, plus a TSV line each to stdout (docs/measurement.md).
 
-Usage: python scripts/olcum/measure.py <out_dir> <off|auto|model> [repo ...]
+Usage: python scripts/measure/measure.py <out_dir> <off|auto|model> [repo ...]
 """
 import sys
 import time
@@ -40,6 +40,6 @@ if __name__ == "__main__":
         dt = time.time() - t0
         (out / (repo.replace("/", "__") + ".json")).write_text(to_json(r), encoding="utf-8")
         fetched = sum(f.fetched or 0 for f in r.files)
-        top = sorted({f"{f.rule}:{f.severity.tr}" for f in r.findings if f.severity >= 2})
+        top = sorted({f"{f.rule}:{f.severity.display}" for f in r.findings if f.severity >= 2})
         c = r.counts()
         print(f"{repo}\t{(r.commit or '-')[:10]}\t{r.verdict}\t{c}\t{fetched/1e6:.1f}MB\t{dt:.0f}s\t{top}\terr={len(r.errors)}", flush=True)

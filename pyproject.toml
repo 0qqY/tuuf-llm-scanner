@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tuuf-llm-scanner"
-version = "0.1.0"
-description = "Hugging Face model repolarının sohbet bağlamına gizlice soktuğu içeriği ve kod çalıştırma risklerini, modeli indirmeden tarar."
+version = "0.2.0"
+description = "Scans a Hugging Face model repository for content it slips into the chat context and for code it runs on load, without downloading the model."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

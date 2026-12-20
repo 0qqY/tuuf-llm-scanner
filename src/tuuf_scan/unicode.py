@@ -20,14 +20,14 @@ TAGS = re.compile("[\U000e0000-\U000e007f]+")
 VARIATION = re.compile("[\ufe00-\ufe0d\U000e0100-\U000e01ef]+")
 BOM_INSIDE = re.compile("(?<!^)\ufeff")
 
-CATEGORY_TR = {
-    "tag": "Unicode TAG karakterleri (görünmez ASCII metin taşır)",
-    "variation": "varyasyon seçicileri (görünmez bayt taşıyabilir)",
-    "bidi": "yön değiştiren (bidi) karakterler",
-    "zero_width": "sıfır genişlikli karakterler",
-    "ansi": "terminal kaçış dizileri (ANSI)",
-    "bom": "metin içinde BOM",
-    "lookalike": "Latin harflerle Kiril/Yunan benzer harfleri karıştıran sözcük",
+CATEGORY_TEXT = {
+    "tag": "Unicode TAG characters (carry invisible ASCII text)",
+    "variation": "variation selectors (can carry invisible bytes)",
+    "bidi": "direction-changing (bidi) characters",
+    "zero_width": "zero-width characters",
+    "ansi": "terminal escape sequences (ANSI)",
+    "bom": "BOM inside the text",
+    "lookalike": "word mixing Latin letters with Cyrillic/Greek look-alikes",
 }
 
 

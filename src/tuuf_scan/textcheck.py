@@ -26,9 +26,9 @@ class Verdict:
         return self.score is not None and self.score >= threshold
 
     def describe(self) -> str:
-        parts = [f"{m.rule.tr} ({m.rule.id}): {m.text!r}" for m in self.matches]
+        parts = [f"{m.rule.desc} ({m.rule.id}): {m.text!r}" for m in self.matches]
         if self.score is not None:
-            parts.append(f"sınıflandırıcı skoru {self.score:.3f}")
+            parts.append(f"classifier score {self.score:.3f}")
         return "; ".join(parts)
 
 

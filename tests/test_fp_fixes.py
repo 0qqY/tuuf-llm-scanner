@@ -60,7 +60,7 @@ def _py(report, file):
 def test_script_outside_auto_map_drops_a_level(tmp_path):
     make_repo(tmp_path, extra={"scripts/convert.py": SUB})
     f = _py(scan(str(tmp_path), opts=OFF), "scripts/convert.py")[0]
-    assert f.severity == Severity.MEDIUM and "elle" in f.detail
+    assert f.severity == Severity.MEDIUM and "by hand" in f.detail
 
 
 def test_auto_map_module_and_its_imports_keep_severity(tmp_path):

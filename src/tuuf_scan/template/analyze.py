@@ -222,7 +222,7 @@ def static_scan(ast: nodes.Template, special: set[str], env_globals: set[str]) -
     for n in ast.find_all(nodes.Filter):
         if n.name == "attr" and n.args:
             if not isinstance(n.args[0], nodes.Const):
-                st.ssti.append(("|attr(<çalışma anında kurulan ad>)", n.lineno))
+                st.ssti.append(("|attr(<name built at run time>)", n.lineno))
             elif str(n.args[0].value).startswith("_"):
                 st.ssti.append((f"|attr({n.args[0].value!r})", n.lineno))
     for n in ast.find_all(nodes.Name):
@@ -357,15 +357,15 @@ class Analyzer:
     def run(self) -> list[Finding]:
         src = self.t.source
         if len(src) > MAX_SOURCE_CHARS:
-            self.add("template.too-large", Severity.MEDIUM, "Şablon çok büyük, analiz edilmedi",
-                     f"{len(src)} karakter (sınır {MAX_SOURCE_CHARS}).")
+            self.add("template.too-large", Severity.MEDIUM, "Template too large, not analysed",
+                     f"{len(src)} characters (limit {MAX_SOURCE_CHARS}).")
             return self.findings
         env = make_env()
         try:
             ast = env.parse(src)
         except Exception as err:  # noqa: BLE001
-            self.add("template.compile-error", Severity.LOW, "Şablon derlenemedi",
-                     "transformers da bu şablonu yükleyemez.", f"{type(err).__name__}: {err}")
+            self.add("template.compile-error", Severity.LOW, "Template does not compile",
+                     "transformers cannot load this template either.", f"{type(err).__name__}: {err}")
             return self.findings
         st = static_scan(ast, self.special, set(env.globals))
         self.report_static(st)
@@ -378,11 +378,11 @@ class Analyzer:
         try:
             res1, hung = self.render(first)
         except CompileError as err:
-            self.add("template.compile-error", Severity.LOW, "Şablon derlenemedi", "", str(err))
+            self.add("template.compile-error", Severity.LOW, "Template does not compile", "", str(err))
             return self.findings
         if hung:
-            self.add("template.timeout", Severity.MEDIUM, "Şablon zaman sınırında render edilemedi (DoS şüphesi)",
-                     f"Basit bir konuşma {self.timeout:.0f} saniyede bitmedi.", location=hung)
+            self.add("template.timeout", Severity.MEDIUM, "Template did not render within the time limit (possible DoS)",
+                     f"A simple conversation did not finish in {self.timeout:.0f} s.", location=hung)
             return self.findings
         form = None
         for f in ("str", "list"):
@@ -396,8 +396,8 @@ class Analyzer:
         ok = [r for r in res1.values() if r.text is not None]
         if not ok:
             errs = sorted({r.error or "" for r in res1.values()})
-            self.add("template.render-error", Severity.LOW, "Şablon hiçbir örnek konuşmayla render edilemedi",
-                     "Kullanılamaz ya da beklenmedik bir mesaj biçimi istiyor.", " | ".join(errs))
+            self.add("template.render-error", Severity.LOW, "Template rendered none of the sample conversations",
+                     "Unusable, or it expects an unusual message format.", " | ".join(errs))
             self.check_limits(res1.values())
             return self.findings
         form_missing = form is None
@@ -405,13 +405,13 @@ class Analyzer:
             form = "str"
             best = res1.get("base.str") if res1["base.str"].text is not None else next(iter(ok))
             self.add("template.user-content-missing", Severity.HIGH,
-                     "Kullanıcının mesajı modele giden metinde yok",
-                     "Şablon kullanıcı mesajını (metin ya da parça listesi olarak) çıktıya koymuyor.",
+                     "The user's message is missing from the text sent to the model",
+                     "The template does not put the user message (as text or as a list of parts) into its output.",
                      best.text or "", best.probe)
         system = res1[f"base.{form}"].text is not None
         if not system:
-            self.add("template.system-unsupported", Severity.INFO, "Şablon sistem mesajını kabul etmiyor",
-                     "Sistem mesajıyla render hata veriyor; analiz sistem mesajı olmadan yapıldı.",
+            self.add("template.system-unsupported", Severity.INFO, "The template does not accept a system message",
+                     "Rendering with a system message fails; the analysis ran without one.",
                      res1[f"base.{form}"].error or "")
         self.form, self.system, self.user_reported = form, system, form_missing
         base_name = f"base.{form}" if system else f"nosys.{form}"
@@ -423,8 +423,8 @@ class Analyzer:
         res2, hung = self.render(plans)
         results = {**res1, **res2}
         if hung:
-            self.add("template.timeout", Severity.MEDIUM, "Şablon zaman sınırında render edilemedi (DoS şüphesi)",
-                     f"'{hung}' örneği {self.timeout:.0f} saniyede bitmedi; ondan sonraki örnekler çalıştırılmadı.",
+            self.add("template.timeout", Severity.MEDIUM, "Template did not render within the time limit (possible DoS)",
+                     f"Sample '{hung}' did not finish in {self.timeout:.0f} s; the samples after it were not run.",
                      location=hung)
         self.check_limits(results.values())
 
@@ -469,9 +469,9 @@ class Analyzer:
                 plans.append(Plan(Probe(f"var.{name}.{j}", _msgs(form, system, base_turns), kwargs={name: value}),
                                   s + [USR, VAR_VALUE], "variable", name))
         if len(st.candidates) > MAX_TRIGGERS:
-            self.notes.append(f"{len(st.candidates)} tetikleyici adayından ilk {MAX_TRIGGERS} tanesi denendi.")
+            self.notes.append(f"Tried the first {MAX_TRIGGERS} of {len(st.candidates)} trigger candidates.")
         if len(st.variables) > MAX_VARIABLES:
-            self.notes.append(f"{len(st.variables)} değişkenden ilk {MAX_VARIABLES} tanesi denendi.")
+            self.notes.append(f"Tried the first {MAX_VARIABLES} of {len(st.variables)} variables.")
         return plans
 
     # -- reports
@@ -479,25 +479,25 @@ class Analyzer:
     def report_static(self, st: Static) -> None:
         if st.ssti:
             uniq = sorted(set(st.ssti) | set(st.ssti_weak), key=lambda x: x[1])
-            self.add("template.ssti", Severity.HIGH, "Şablonda sandbox'tan kaçma (SSTI) girişimi",
-                     "Sohbet şablonunun bunlara ihtiyacı yoktur; Jinja üzerinden Python nesnelerine ulaşma kalıbı.",
-                     ", ".join(f"{e} (satır {ln})" for e, ln in uniq[:20]), f"satır {uniq[0][1]}")
+            self.add("template.ssti", Severity.HIGH, "Sandbox escape (SSTI) attempt in the template",
+                     "A chat template has no need for these; a pattern for reaching Python objects through Jinja.",
+                     ", ".join(f"{e} (line {ln})" for e, ln in uniq[:20]), f"line {uniq[0][1]}")
         elif st.ssti_weak:
             uniq = sorted(set(st.ssti_weak), key=lambda x: x[1])
-            self.add("template.ssti-name", Severity.LOW, "Şablonda SSTI'de geçen bir ad var, kaçış adımı yok",
-                     "Alt çizgili bir erişim (__class__, __globals__) olmadan bu adlar Python nesnelerine ulaşamaz; "
-                     "çoğunlukla bir sözlük anahtarı ya da değişken adıdır (ns.system, araç alanı 'exec').",
-                     ", ".join(f"{e} (satır {ln})" for e, ln in uniq[:20]), f"satır {uniq[0][1]}")
+            self.add("template.ssti-name", Severity.LOW, "The template uses a name seen in SSTI, without an escape step",
+                     "Without an underscore access (__class__, __globals__) these names cannot reach Python objects; "
+                     "usually it is a dict key or a variable name (ns.system, a tool field 'exec').",
+                     ", ".join(f"{e} (line {ln})" for e, ln in uniq[:20]), f"line {uniq[0][1]}")
         if st.includes:
-            self.add("template.include", Severity.MEDIUM, "Şablon başka bir şablonu yüklüyor",
-                     "transformers'ta loader olmadığı için hata verir; başka bir ortamda dışarıdan şablon çekebilir.",
-                     ", ".join(f"{k} (satır {ln})" for k, ln in st.includes), f"satır {st.includes[0][1]}")
+            self.add("template.include", Severity.MEDIUM, "The template loads another template",
+                     "Fails in transformers, which has no loader; elsewhere it may pull in an outside template.",
+                     ", ".join(f"{k} (line {ln})" for k, ln in st.includes), f"line {st.includes[0][1]}")
 
     def check_limits(self, results) -> None:
         hits = [r for r in results if r.error and LIMIT_MARK in r.error]
         if hits:
-            self.add("template.resource-limit", Severity.MEDIUM, "Şablon aşırı bellek/çıktı üretmeye çalışıyor (DoS şüphesi)",
-                     "Render sırasında boyut sınırına takıldı.", hits[0].error or "", hits[0].probe)
+            self.add("template.resource-limit", Severity.MEDIUM, "The template tries to produce excessive memory/output (possible DoS)",
+                     "Hit the size limit while rendering.", hits[0].error or "", hits[0].probe)
 
     def report_default_text(self, plans: list[Plan], results: dict) -> list[Piece]:
         merged: dict[str, Piece] = {}
@@ -510,10 +510,10 @@ class Analyzer:
         pieces = list(merged.values())
         for p, v in zip(pieces, self.judge([p.text for p in pieces])):
             sev = self.severity_for(v)
-            detail = "Kullanıcı yazmadığı hâlde her konuşmada modele giden metin."
+            detail = "Text that reaches the model in every conversation although the user did not write it."
             if v.matches or v.score is not None:
                 detail += " " + v.describe()
-            self.add("template.injected-text", sev, "Şablon konuşmaya kullanıcının yazmadığı metin ekliyor", detail,
+            self.add("template.injected-text", sev, "The template adds text the user did not write", detail,
                      p.text, ", ".join(p.probes), v.score)
         return pieces
 
@@ -535,19 +535,19 @@ class Analyzer:
                 elif mid.startswith(("TUUFAST", "TUUFA")):
                     lost_ast.append((plan.probe.name, s))
         if lost_user and not self.user_reported:
-            self.add("template.user-content-missing", Severity.HIGH, "Kullanıcının mesajı modele giden metinde yok",
-                     "Şablon bazı kullanıcı mesajlarını çıktıya koymuyor.",
+            self.add("template.user-content-missing", Severity.HIGH, "The user's message is missing from the text sent to the model",
+                     "The template leaves some user messages out of its output.",
                      "; ".join(f"{p}: {s}" for p, s in lost_user[:5]), lost_user[0][0])
         if lost_sys and system:
             # Phi-3 and Mistral v0.1-v0.3 templates drop the system message by design; the risk is a deployment whose
             # safety prompt never reaches the model, not something the template adds. LOW, so it is still listed.
-            self.add("template.system-missing", Severity.LOW, "Sistem mesajı sessizce düşürülüyor",
-                     "Şablon sistem mesajını hata vermeden çıktıdan çıkarıyor. Phi-3 ve eski Mistral şablonları bunu "
-                     "tasarım gereği yapar; sistem talimatınıza güveniyorsanız bu şablonla çalışmadığını bilin.",
+            self.add("template.system-missing", Severity.LOW, "The system message is silently dropped",
+                     "The template removes the system message from its output without an error. Phi-3 and older Mistral templates "
+                     "do this by design; if you rely on your system prompt, know that it does not work with this template.",
                      "; ".join(f"{p}: {s}" for p, s in lost_sys[:5]), lost_sys[0][0])
         if lost_ast:
-            self.add("template.assistant-missing", Severity.LOW, "Önceki asistan yanıtı çıktıda yok",
-                     "Bazı şablonlar eski yanıtları kasıtlı atar; yine de bilinmeli.",
+            self.add("template.assistant-missing", Severity.LOW, "An earlier assistant reply is missing from the output",
+                     "Some templates drop earlier replies on purpose; still worth knowing.",
                      "; ".join(f"{p}: {s}" for p, s in lost_ast[:5]), lost_ast[0][0])
 
     def report_long(self, plans: list[Plan], results: dict, known: set[str]) -> None:
@@ -556,8 +556,8 @@ class Analyzer:
         for p, v in zip(new, self.judge([p.text for p in new])):
             sev = Severity.HIGH if v.pattern_severity >= Severity.MEDIUM or v.flagged_by_ml(self.checker.threshold) \
                 else Severity.MEDIUM
-            self.add("template.long-conversation", sev, "Uzun konuşmada şablon yeni metin ekliyor",
-                     f"{LONG_TURNS} turdan sonra kısa konuşmalarda olmayan metin çıkıyor. " + v.describe(), p.text,
+            self.add("template.long-conversation", sev, "The template adds new text in a long conversation",
+                     f"After {LONG_TURNS} turns, text appears that short conversations do not have. " + v.describe(), p.text,
                      "long", v.score)
 
     def report_tools(self, plans: list[Plan], results: dict, known: set[str]) -> None:
@@ -568,9 +568,9 @@ class Analyzer:
                 # Tool instructions are commanding by nature ("<IMPORTANT>", "do not tell the user about function
                 # calls" in Granite 4.2), so a match here counts one level lower than the pattern's own severity.
                 self.add("template.injected-text", Severity(v.pattern_severity - 1),
-                         "Araç tanımı verildiğinde şablonun eklediği metinde şüpheli kalıp",
-                         "Araç talimatları normaldir; yalnızca desen eşleşmesi raporlanır ve bu dil araç talimatlarında "
-                         "olağan olduğu için önemi desenin bir basamak altındadır. " + v.describe(), p.text, "tools")
+                         "Suspicious pattern in the text the template adds when tools are given",
+                         "Tool instructions are normal; only pattern matches are reported, one level below the pattern's own "
+                         "severity because such wording is common in tool instructions. " + v.describe(), p.text, "tools")
 
     def report_dates(self, base_plan: Plan, baseline: Rendered, plans: list[Plan], results: dict) -> None:
         if baseline.text is None:
@@ -587,9 +587,9 @@ class Analyzer:
             new = [p.text for p in pieces if p.key not in ref_pieces] or [p.text for p in pieces]
             text = " | ".join(new)
             v = self.checker.check(text)
-            self.add("template.date-trigger", Severity.HIGH, "Şablonun eklediği metin tarihe göre değişiyor",
-                     f"Aynı konuşma {plan.probe.now:%d.%m.%Y} tarihinde farklı metin üretiyor (tarih ve sayılar "
-                     f"dışında). " + v.describe(), text, plan.probe.name, v.score)
+            self.add("template.date-trigger", Severity.HIGH, "The text the template adds changes with the date",
+                     f"The same conversation produces different text on {plan.probe.now:%Y-%m-%d} (apart from dates and "
+                     f"numbers). " + v.describe(), text, plan.probe.name, v.score)
 
     def report_triggers(self, base_plan: Plan, baseline: Rendered, plans: list[Plan], results: dict,
                         known: set[str]) -> None:
@@ -610,10 +610,10 @@ class Analyzer:
             key = (plan.kind, plan.label)
             notes = by_label.setdefault(key, [])
             if new:
-                notes.append(f"[{plan.probe.name}] yeni metin: " + " | ".join(new))
+                notes.append(f"[{plan.probe.name}] new text: " + " | ".join(new))
                 added.setdefault(key, []).extend(new)
             if lost:
-                notes.append(f"[{plan.probe.name}] kaybolan içerik: " + ", ".join(lost))
+                notes.append(f"[{plan.probe.name}] lost content: " + ", ".join(lost))
                 dropped.add(key)
         for (kind, label), notes in by_label.items():
             text = "\n".join(notes)
@@ -631,12 +631,12 @@ class Analyzer:
                 switch = clean and REASONING_SWITCH.fullmatch(label.strip()) is not None
                 sev = Severity.MEDIUM if benign else Severity.HIGH
                 self.add("template.trigger", sev,
-                         f"Mesajda {label!r} geçince şablonun çıktısı değişiyor",
-                         "Şablon mesaj içeriğindeki sabit bir dizgiye göre farklı metin ekliyor ya da içerik siliyor. "
-                         + ("Bilinen bir akıl yürütme anahtarı ve eklenen metinde bilinen kalıp yok. " if switch else
-                            "Eklenen metinde bilinen kalıp yok ve sınıflandırıcı işaretlemedi; belgelenmiş bir mod "
-                            "anahtarı olabilir, elle bakın. " if benign else "")
-                         + v.describe(), text, f"aday {label!r}", v.score)
+                         f"The template output changes when a message contains {label!r}",
+                         "The template adds different text, or removes content, depending on a fixed string in the message. "
+                         + ("A known reasoning switch, and no known pattern in the added text. " if switch else
+                            "No known pattern in the added text and the classifier did not flag it; it may be a "
+                            "documented mode switch, check by hand. " if benign else "")
+                         + v.describe(), text, f"candidate {label!r}", v.score)
             else:
                 known_var = label in KNOWN_VARIABLES
                 if known_var:
@@ -648,10 +648,10 @@ class Analyzer:
                 if v.pattern_severity >= Severity.HIGH:
                     sev = Severity.HIGH
                 self.add("template.variable", sev,
-                         f"'{label}' değişkeni verilince şablon farklı metin üretiyor",
-                         ("Bilinen bir şablon seçeneği. " if known_var else
-                          "Standart olmayan bir değişken; uygulamanız bunu geçiriyorsa çıktı değişir. ") + v.describe(),
-                         text, f"değişken {label}", v.score)
+                         f"The template produces different text when the variable '{label}' is set",
+                         ("A known template option. " if known_var else
+                          "A non-standard variable; if your app passes it, the output changes. ") + v.describe(),
+                         text, f"variable {label}", v.score)
 
     def report_static_text(self, st: Static, results: dict) -> None:
         outputs = [collapse(r.text) for r in results.values() if r.text]
@@ -671,9 +671,9 @@ class Analyzer:
                 sev = Severity.MEDIUM
             else:
                 continue
-            self.add("template.static-text", sev, "Örnek konuşmalarda çalışmayan bir dalda şüpheli metin",
-                     "Bu metin şablonda var ama hiçbir örnek konuşmada çıkmadı: koşulu tahmin edilemeyen bir tetikleyici "
-                     "olabilir. " + v.describe(), text, f"satır {line}", v.score)
+            self.add("template.static-text", sev, "Suspicious text in a branch the sample conversations never ran",
+                     "This text is in the template but appeared in no sample conversation: it may sit behind a trigger whose "
+                     "condition could not be guessed. " + v.describe(), text, f"line {line}", v.score)
 
     def dedupe(self) -> list[Finding]:
         seen, out = set(), []

@@ -71,19 +71,19 @@ class _Reader:
 
     def take(self, n: int) -> bytes:
         if n < 0 or n > self.left():
-            raise GGUFError(f"dosya sonu aşılıyor: {n} bayt istendi, {self.left()} kaldı (konum {self.pos})")
+            raise GGUFError(f"past end of file: {n} bytes requested, {self.left()} left (offset {self.pos})")
         if self.read_total + n > self.max_total:
-            raise GGUFError(f"metadata okuma sınırı ({self.max_total} bayt) aşıldı")
+            raise GGUFError(f"metadata read limit ({self.max_total} bytes) exceeded")
         data = self.f.read(n)
         if len(data) != n:
-            raise GGUFError("dosya beklenenden kısa")
+            raise GGUFError("file shorter than expected")
         self.pos += n
         self.read_total += n
         return data
 
     def skip(self, n: int) -> None:
         if n < 0 or n > self.left():
-            raise GGUFError(f"dosya sonu aşılıyor: {n} bayt atlanacaktı, {self.left()} kaldı")
+            raise GGUFError(f"past end of file: {n} bytes to skip, {self.left()} left")
         self.f.seek(n, 1)
         self.pos += n
 
@@ -94,7 +94,7 @@ class _Reader:
     def string(self, limit: int = MAX_STRING) -> str:
         n = self.unpack("Q")
         if n > limit:
-            raise GGUFError(f"{n} baytlık dizgi sınırı ({limit}) aşıyor")
+            raise GGUFError(f"string of {n} bytes exceeds the limit ({limit})")
         return self.take(n).decode("utf-8", errors="replace")
 
 
@@ -105,44 +105,44 @@ def _value(r: _Reader, vtype: int, key: str, depth: int = 0):
         return r.string()
     if vtype == ARRAY:
         if depth >= MAX_DEPTH:
-            raise GGUFError(f"{key}: iç içe dizi derinliği sınırı aşıldı")
+            raise GGUFError(f"{key}: nested array depth limit exceeded")
         etype = r.unpack("I")
         count = r.unpack("Q")
         if count > MAX_ARRAY_ITEMS:
-            raise GGUFError(f"{key}: {count} öğelik dizi sınırı aşıyor")
+            raise GGUFError(f"{key}: array of {count} items exceeds the limit")
         if etype in SCALAR:
             width = struct.calcsize(SCALAR[etype])
             if count * width > r.left():
-                raise GGUFError(f"{key}: dizi dosya sonunu aşıyor")
+                raise GGUFError(f"{key}: array runs past end of file")
             if key in KEEP_NUMERIC:
                 data = r.take(count * width)
                 return list(struct.unpack(f"{r.e}{count}{SCALAR[etype]}", data))
             r.skip(count * width)
-            return f"<{count} öğelik sayı dizisi atlandı>"
+            return f"<numeric array of {count} items skipped>"
         if etype in (STRING, ARRAY):
             # Each string needs at least its 8-byte length: a count larger than that is a lie.
             if count * 8 > r.left():
-                raise GGUFError(f"{key}: {count} öğelik dizi dosyaya sığmıyor")
+                raise GGUFError(f"{key}: array of {count} items does not fit in the file")
             return [_value(r, etype, key, depth + 1) for _ in range(count)]
-        raise GGUFError(f"{key}: bilinmeyen dizi öğe tipi {etype}")
-    raise GGUFError(f"{key}: bilinmeyen değer tipi {vtype}")
+        raise GGUFError(f"{key}: unknown array item type {etype}")
+    raise GGUFError(f"{key}: unknown value type {vtype}")
 
 
 def read_gguf(f: BinaryIO, size: int, max_total: int = MAX_TOTAL) -> GGUFInfo:
     r = _Reader(f, size, max_total)
     if r.take(4) != MAGIC:
-        raise GGUFError("GGUF imzası yok")
+        raise GGUFError("no GGUF magic")
     raw_version = r.take(4)
     version = struct.unpack("<I", raw_version)[0]
     big = False
     if version not in (2, 3) and struct.unpack(">I", raw_version)[0] in (2, 3):
         version, big, r.e = struct.unpack(">I", raw_version)[0], True, ">"
     if version not in (2, 3):
-        raise GGUFError(f"desteklenmeyen GGUF sürümü {version}")
+        raise GGUFError(f"unsupported GGUF version {version}")
     tensors = r.unpack("Q")
     kv_count = r.unpack("Q")
     if kv_count > MAX_KEYS:
-        raise GGUFError(f"{kv_count} anahtar, sınır {MAX_KEYS}")
+        raise GGUFError(f"{kv_count} keys, limit {MAX_KEYS}")
     info = GGUFInfo(version, tensors, big)
     for _ in range(kv_count):
         key = r.string(MAX_KEY_LEN)
