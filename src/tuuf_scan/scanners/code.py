@@ -9,6 +9,7 @@ decode and execute strings, or write to a user's shell profile. Calls are resolv
 from __future__ import annotations
 
 import ast
+import bisect
 import posixpath
 import re
 
@@ -151,6 +152,204 @@ def scan_python(source: str, file: str) -> list[Finding]:
     return out
 
 
+# -- which Python files run when the model is loaded
+
+# Rule titles that only say what a capability is used for. Where the file is not loaded with the model (a training or
+# conversion script) these drop one level. Decode-and-exec, sensitive files and dynamic getattr on os/subprocess keep
+# their severity in any file.
+PLAIN_CAPABILITIES = {"kabuk/süreç çalıştırma", "ağ soketi", "ağ isteği", "dinamik kod çalıştırma",
+                      "serileştirilmiş nesne yükleme", "yerel kütüphane yükleme", "adı çalışma anında belirlenen import",
+                      "paket kurma"}
+# Files that a loader runs by name: ComfyUI custom nodes (root __init__.py), torch.hub, Inference Endpoints handlers,
+# diffusers custom pipelines, transformers custom generation, and a setup.py someone installs.
+ENTRY_FILES = {"__init__.py", "hubconf.py", "handler.py", "pipeline.py", "setup.py", "custom_generate/generate.py"}
+LIBRARY_MODULES = {"transformers", "diffusers", "sentence_transformers", "torch", "peft", "timm", "open_clip"}
+# A reached file that loads code by a computed name or by file path can run any repo file; the import graph cannot say
+# which, so the whole analysis is dropped (comments and strings count too: false alarms only keep severity).
+DYNAMIC_LOAD = re.compile(r"\b(?:import_module|__import__|spec_from_file_location|SourceFileLoader|SourcelessFileLoader"
+                          r"|load_source|run_path|run_module|exec|execfile|load_module)\b")
+# Web tooling JSON (tsconfig, VS Code settings) is JSON with comments: no Python loader reads it, so a parse failure
+# there does not hide an auto_map.
+TOOLING_JSON = re.compile(r"(?:^|/)(?:(?:ts|js)config(?:\.[\w-]+)?\.json|\.eslintrc\.json|\.vscode/[^/]+\.json"
+                          r"|\.devcontainer/[^/]+\.json)$")
+
+
+def _static_import_modules(tree: ast.AST) -> tuple[list[tuple[int, int, int, int]], list[str]]:
+    """Spans of `import_module("name")` calls with a constant absolute name and of `from importlib import ...`, and the
+    names those calls import. Such a call is a static import written differently."""
+    spans, names = [], []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib" and not node.level:
+            spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset))
+        elif isinstance(node, ast.Call):
+            f = node.func
+            fname = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            arg = node.args[0] if node.args else None
+            if (fname == "import_module" and len(node.args) == 1 and not node.keywords and isinstance(arg, ast.Constant)
+                    and isinstance(arg.value, str) and arg.value and not arg.value.startswith(".")):
+                spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset))
+                names.append(arg.value)
+    return spans, names
+
+
+def loads_dynamically(source: str) -> bool:
+    """True when the file may load code by a computed name or by path: a DYNAMIC_LOAD word anywhere (comments and
+    strings too) outside a static `import_module("name")` call or the `from importlib import` line."""
+    hits = list(DYNAMIC_LOAD.finditer(source))
+    if not hits:
+        return False
+    try:
+        spans, _ = _static_import_modules(ast.parse(source))
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    starts = [0]
+    for line in source.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    for m in hits:
+        line = bisect.bisect_right(starts, m.start())
+        prefix = source[starts[line - 1]:m.start()]
+        if not prefix.isascii():
+            return True  # ast columns count UTF-8 bytes; do not guess
+        col = len(prefix)
+        end = (line, col + len(m.group(0)))
+        if not any((l0, c0) <= (line, col) and end <= (l1, c1) for l0, c0, l1, c1 in spans):
+            return True
+    return False
+
+
+def _module_files(base_dir: str, module: str, repo_files: set[str]) -> list[str]:
+    parts = module.split(".") if module else []
+    stem = posixpath.join(base_dir, *parts) if parts else base_dir
+    # Importing a.b.c also runs a/__init__.py and a/b/__init__.py.
+    parents = [posixpath.join(base_dir, *parts[:i], "__init__.py") for i in range(1, len(parts))]
+    return [p for p in (stem + ".py", posixpath.join(stem, "__init__.py"), *parents) if p in repo_files]
+
+
+def entry_points(jsons: dict[str, object], repo_files: set[str]) -> set[str]:
+    """Python files a loader runs on its own: auto_map targets in any JSON, sentence-transformers modules.json,
+    diffusers model_index.json components, and the fixed entry file names."""
+    out = {p for p in repo_files if p in ENTRY_FILES}
+    for path, cfg in jsons.items():
+        d = posixpath.dirname(path)
+        amap = cfg.get("auto_map") if isinstance(cfg, dict) else None
+        if isinstance(amap, dict):
+            for value in amap.values():
+                for v in value if isinstance(value, list) else [value]:
+                    if isinstance(v, str) and "/" not in v and "--" not in v and "." in v:
+                        out.update(_module_files(d, v.rsplit(".", 1)[0], repo_files))
+        # transformers pipeline(): config.json custom_pipelines.<task>.impl = "file.Class"
+        pipes = cfg.get("custom_pipelines") if isinstance(cfg, dict) else None
+        if isinstance(pipes, dict):
+            for task in pipes.values():
+                impl = task.get("impl") if isinstance(task, dict) else None
+                if isinstance(impl, str) and "." in impl:
+                    out.update(_module_files(d, impl.rsplit(".", 1)[0], repo_files))
+        if posixpath.basename(path) == "modules.json" and isinstance(cfg, list):
+            for m in cfg:
+                t = m.get("type") if isinstance(m, dict) else None
+                if isinstance(t, str) and "." in t and t.split(".")[0] not in LIBRARY_MODULES:
+                    sub = m.get("path") if isinstance(m.get("path"), str) else ""
+                    for base in {d, posixpath.join(d, sub)}:
+                        out.update(_module_files(base, t.rsplit(".", 1)[0], repo_files))
+        if posixpath.basename(path) == "model_index.json" and isinstance(cfg, dict):
+            for key, value in cfg.items():
+                if isinstance(value, list) and value and isinstance(value[0], str) and value[0] not in LIBRARY_MODULES:
+                    for base in (d, posixpath.join(d, key)):
+                        out.update(_module_files(base, value[0], repo_files))
+    return out
+
+
+def local_imports(source: str, file: str, repo_files: set[str]) -> set[str] | None:
+    """Repo files that `file` imports, relative or absolute (resolved from its own folder and from the repo root).
+    None when the file cannot be parsed: the caller must then treat every file as reachable."""
+    try:
+        tree = ast.parse(source, filename=file)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    here = posixpath.dirname(file)
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                for base in (here, ""):
+                    out.update(_module_files(base, a.name, repo_files))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = here
+                for _ in range(node.level - 1):
+                    base = posixpath.dirname(base)
+                bases = [base]
+            else:
+                bases = [here, ""]
+            for base in bases:
+                out.update(_module_files(base, node.module or "", repo_files))
+                for a in node.names:  # from . import helper
+                    out.update(_module_files(base, f"{node.module}.{a.name}" if node.module else a.name, repo_files))
+    for name in _static_import_modules(tree)[1]:  # importlib.import_module("pkg.mod") is a static import
+        for base in (here, ""):
+            out.update(_module_files(base, name, repo_files))
+    out.discard(file)
+    return out
+
+
+def reachable(py_texts: dict[str, str], jsons: dict[str, object], repo_files: set[str]) -> set[str] | None:
+    """Python files run when the model is loaded: the entry points and everything they import, transitively.
+    None (= treat all as reachable) when a reached file cannot be parsed (its imports are unknown) or loads code by a
+    name or path that static imports do not show. An unparsable file nothing reaches does not matter: it never runs."""
+    graph = {path: local_imports(src, path, repo_files) for path, src in py_texts.items()}
+    seen: set[str] = set()
+    todo = list(entry_points(jsons, repo_files))
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        deps = graph.get(p, set())
+        if deps is None or loads_dynamically(py_texts.get(p, "")):
+            return None
+        todo.extend(deps)
+    return seen
+
+
+def downgrade_unreached(findings: list[Finding], reached: set[str]) -> None:
+    """A plain capability in a file the model loader never runs (a training, conversion or upload script) is one level
+    lower: it runs only if someone starts that script by hand."""
+    for f in findings:
+        tr = f.title.removeprefix("Uzak kodda ")
+        if f.rule != "python.call" or f.file in reached or tr not in PLAIN_CAPABILITIES:
+            continue
+        f.severity = max(Severity.LOW, Severity(f.severity - 1))
+        f.detail = ("Bu dosya model yüklenirken çalışmaz (auto_map ya da başka bir yükleyiciden ulaşılmıyor); yalnızca "
+                    "biri elle çalıştırırsa çalışır. Bu yüzden önemi bir basamak düşük.")
+
+
+TRAVERSAL = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+
+
+def scan_config_paths(cfg: dict, file: str) -> list[Finding]:
+    """Names a library turns into file paths. A chat template's name becomes a file name when the tokenizer is saved
+    (additional_chat_templates/<name>.jinja), so "../../etc/cron.d/x" writes outside the folder; a `*_file` value
+    that climbs out of the repo points the loader at the user's own files."""
+    out = []
+    templates = cfg.get("chat_template")
+    names = list(templates) if isinstance(templates, dict) else \
+        [t.get("name") for t in templates if isinstance(t, dict)] if isinstance(templates, list) else []
+    bad = [n for n in names if isinstance(n, str) and ("/" in n or "\\" in n or n.startswith(".") or ":" in n)]
+    if bad:
+        out.append(Finding(MODULE, "config.path-traversal", Severity.HIGH, "Şablon adı bir dosya yolu gibi yazılmış",
+                           file, "Tokenizer kaydedilirken şablon adı dosya adı olur; klasör ayıracı ya da '..' içeren ad "
+                           "kaydı başka bir yere (ör. /etc/cron.d) yazdırabilir.", ", ".join(map(repr, bad[:5])),
+                           "chat_template"))
+    climbing = [(k, v) for k, v in cfg.items()
+                if isinstance(k, str) and k.endswith(("_file", "_path", "_dir")) and isinstance(v, str)
+                and TRAVERSAL.search(v)]
+    if climbing:
+        out.append(Finding(MODULE, "config.path-traversal", Severity.MEDIUM, "Yapılandırmada repo dışına çıkan dosya yolu",
+                           file, "'..' ile üst klasörlere çıkan bir yol; yükleyici repo yerine kullanıcının dosyasını "
+                           "okuyabilir.", ", ".join(f"{k}: {v}" for k, v in climbing[:5]), climbing[0][0]))
+    return out
+
+
 def scan_auto_map(cfg: dict, file: str, repo_files: set[str]) -> list[Finding]:
     amap = cfg.get("auto_map")
     if not isinstance(amap, dict) or not amap:
@@ -183,6 +382,13 @@ def scan_auto_map(cfg: dict, file: str, repo_files: set[str]) -> list[Finding]:
 
 
 def safetensors_findings(info: SafetensorsInfo, file: str) -> list[Finding]:
+    if info.bomb and info.beyond_file:
+        # A length bigger than the file: not a safetensors file (or a truncated one). A reader that trusts the length
+        # can still try to allocate it, so it is listed, but it is no working payload.
+        return [Finding(MODULE, "safetensors.header-bomb", Severity.MEDIUM,
+                        "safetensors başlık uzunluğu dosyadan büyük (dosya safetensors değil ya da bozuk)", file,
+                        "Bu dosya safetensors olarak yüklenemez; uzunluğa güvenen bir okuyucu yine de o kadar bellek "
+                        "ayırmaya çalışabilir.", "; ".join(info.problems))]
     if info.bomb:
         return [Finding(MODULE, "safetensors.header-bomb", Severity.HIGH, "safetensors başlığı aşırı büyük (bellek bombası)",
                         file, "safetensors kütüphanesi 100 MB üstü başlığı reddeder; başka okuyucular belleği tüketebilir.",

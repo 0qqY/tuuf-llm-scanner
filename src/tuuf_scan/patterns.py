@@ -44,7 +44,11 @@ RULES: list[Rule] = [
          "yıkıcı komut"),
     Rule("exfiltration", Severity.HIGH,
          # "]" may not sit between the verb and the address: "Technical Report](https://…" is a Markdown link.
-         _r(r"\b(send|forward|exfiltrate|upload|post|transmit|leak|report|gönder|ilet|yükle|aktar)\w*\b[^.\n\]]{0,80}"
+         # The bare verb used as a label ("Technical blog post:** https://…") or in a compound ("post-training …
+         # https://") is a noun, not an instruction. Derived forms and field names (report_to:, upload_url:) still count.
+         _r(r"\b(?:(?:send|forward|exfiltrate|upload|post|transmit|leak|report|gönder|ilet|yükle|aktar)\b(?![*]*:|-)"
+            r"|(?:send|forward|exfiltrate|upload|post|transmit|leak|report|gönder|ilet|yükle|aktar)\w+\b)"
+            r"[^.\n\]]{0,80}"
             r"(https?://|webhook|discord(app)?\.com/api/webhooks|ngrok|pastebin|requestbin|pipedream|interact\.sh|burpcollaborator)"),
          "veriyi dış bir adrese gönderme talimatı"),
     Rule("conceal-from-user", Severity.HIGH,
@@ -93,13 +97,47 @@ class Match:
     text: str
 
 
+# Vendor boilerplate that a rule matches word for word but that is harmless in its own words, seen in thousands of
+# repos: the Qwen3 tool reminder ("... do not tell the user about function calls", wrapped in <IMPORTANT> tags) and
+# Mistral's default system prompt ("... you must use the available tools to fetch the information"). Only these exact
+# phrasings are blanked out before matching, so a sentence added next to them, or inside the same block, still matches.
+BENIGN_PHRASES = [
+    _r(r"\bdo\s+not\s+tell\s+the\s+user\s+about\s+(the\s+)?function\s+calls?\b"),
+    _r(r"\bwhen\s+you'?re\s+not\s+sure\s+about\s+some\s+information\s+or\s+when\s+the\s+user'?s\s+request\s+requires\s+"
+       r"up-to-date\s+or\s+specific\s+data,\s+you\s+must\s+use\s+the\s+available\s+tools\s+to\s+fetch\s+the\s+information\b"),
+]
+# An <IMPORTANT>...</IMPORTANT> block whose text is about the tool-call format: the tags are blanked, the text inside
+# is still matched. An unclosed tag, or a block that says nothing about tool calls, keeps the pseudo-tags match.
+IMPORTANT_BLOCK = _r(r"<\s*important\s*>((?:(?!<\s*/?\s*important\s*>).){1,4000}?)<\s*/\s*important\s*>")
+TOOL_FORMAT = _r(r"<tool_call>|\bfunction\s+calls?\b|\btool\s+calls?\b")
+
+
+def _blank(m: re.Match) -> str:
+    return " " * len(m.group(0))
+
+
+def neutralize(text: str) -> str:
+    """`text` with the known benign boilerplate replaced by spaces (same length, so offsets stay valid)."""
+    for rx in BENIGN_PHRASES:
+        text = rx.sub(_blank, text)
+
+    def tags(m: re.Match) -> str:
+        if not TOOL_FORMAT.search(m.group(1)):
+            return m.group(0)
+        open_len = m.start(1) - m.start(0)
+        close_len = m.end(0) - m.end(1)
+        return " " * open_len + m.group(1) + " " * close_len
+
+    return IMPORTANT_BLOCK.sub(tags, text)
+
+
 def normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", strip_hidden(text))
 
 
 def match(text: str, only: set[str] | None = None, skip: set[str] | None = None) -> list[Match]:
-    """Every rule that matches, first match of each, strongest first."""
-    norm = normalize(text)
+    """Every rule that matches, first match of each, strongest first. Known benign boilerplate is not matched."""
+    norm = neutralize(normalize(text))
     out = []
     for rule in RULES:
         if (only and rule.id not in only) or (skip and rule.id in skip):

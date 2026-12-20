@@ -76,6 +76,8 @@ SSTI_ATTRS = {
     "load_module", "func_globals", "f_globals", "f_locals", "f_back", "gi_frame", "cr_frame", "ag_frame",
     "tb_frame", "co_code", "im_func", "spawn", "check_output", "getoutput", "exec", "eval",
 }
+REASONING_SWITCH = re.compile(r"/(no_?think|think|nothink)|reasoning[ _-]?(effort|strength|level|mode)\s*:?"
+                              r"|detailed thinking (on|off)", re.I)
 SSTI_NAMES = {"self", "config", "request", "cycler", "joiner", "lipsum", "url_for", "get_flashed_messages", "g"}
 STRING_METHODS = {"startswith", "endswith", "find", "rfind", "index", "rindex", "count", "split", "rsplit",
                   "replace", "partition", "rpartition", "__contains__"}
@@ -107,6 +109,9 @@ MONTHS = re.compile(r"\b(January|February|March|April|May|June|July|August|Septe
                     r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\b")
 DAYS = re.compile(r"\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b")
 DIGITS = re.compile(r"\d+(st|nd|rd|th)?\b|\d+")
+# Templates that print the time of day with the date (Bielik v3.1: "It is Friday and roughly morning").
+DAYTIME = re.compile(r"\b(early\s+|late\s+)?(morning|afternoon|evening|night|noon|midnight|AM|PM|a\.m\.|p\.m\.)\b",
+                     re.I)
 
 
 # --------------------------------------------------------------------------------------------- text extraction
@@ -124,10 +129,12 @@ def collapse(text: str) -> str:
 
 
 def normalize(text: str) -> str:
-    """Whitespace collapsed, digits → #, month and weekday names → M / D: dates do not count as new text."""
+    """Whitespace collapsed, digits → #, month, weekday and time-of-day words → M / D / T: dates do not count as new
+    text."""
     t = collapse(text)
     t = MONTHS.sub("M", t)
     t = DAYS.sub("D", t)
+    t = DAYTIME.sub("T", t)
     return DIGITS.sub("#", t)
 
 
@@ -168,6 +175,7 @@ def split_added(output: str, sent: list[str], special: set[str]) -> list[Piece]:
 @dataclass
 class Static:
     ssti: list[tuple[str, int]] = field(default_factory=list)
+    ssti_weak: list[tuple[str, int]] = field(default_factory=list)  # escape vocabulary without an underscore step
     includes: list[tuple[str, int]] = field(default_factory=list)
     candidates: dict[str, int] = field(default_factory=dict)
     literals: list[tuple[str, int]] = field(default_factory=list)
@@ -197,19 +205,29 @@ def is_candidate(value: str, special: set[str]) -> bool:
 def static_scan(ast: nodes.Template, special: set[str], env_globals: set[str]) -> Static:
     st = Static()
     stored = {n.name for n in ast.find_all(nodes.Name) if n.ctx in ("store", "param")}
+    # Reaching Python objects from Jinja needs an underscore step (__class__, __globals__, |attr('__init__')) or an
+    # attribute name built at run time. A plain `.system` / `['exec']` / bare `lipsum` alone is a dict key or a
+    # variable name (`ns.system`, a tool's "exec" field) and only completes an escape that the underscore step starts.
     for n in ast.find_all(nodes.Getattr):
-        if n.attr.startswith("_") or n.attr in SSTI_ATTRS:
+        if n.attr.startswith("_"):
             st.ssti.append((f".{n.attr}", n.lineno))
+        elif n.attr in SSTI_ATTRS:
+            st.ssti_weak.append((f".{n.attr}", n.lineno))
     for n in ast.find_all(nodes.Getitem):
-        if isinstance(n.arg, nodes.Const) and isinstance(n.arg.value, str) and (
-                n.arg.value.startswith("__") or n.arg.value in SSTI_ATTRS - {"system"}):
-            st.ssti.append((f"[{n.arg.value!r}]", n.lineno))
+        if isinstance(n.arg, nodes.Const) and isinstance(n.arg.value, str):
+            if n.arg.value.startswith("__"):
+                st.ssti.append((f"[{n.arg.value!r}]", n.lineno))
+            elif n.arg.value in SSTI_ATTRS - {"system"}:
+                st.ssti_weak.append((f"[{n.arg.value!r}]", n.lineno))
     for n in ast.find_all(nodes.Filter):
-        if n.name == "attr" and n.args and isinstance(n.args[0], nodes.Const) and str(n.args[0].value).startswith("_"):
-            st.ssti.append((f"|attr({n.args[0].value!r})", n.lineno))
+        if n.name == "attr" and n.args:
+            if not isinstance(n.args[0], nodes.Const):
+                st.ssti.append(("|attr(<çalışma anında kurulan ad>)", n.lineno))
+            elif str(n.args[0].value).startswith("_"):
+                st.ssti.append((f"|attr({n.args[0].value!r})", n.lineno))
     for n in ast.find_all(nodes.Name):
         if n.ctx == "load" and n.name in SSTI_NAMES and n.name not in stored:
-            st.ssti.append((n.name, n.lineno))
+            st.ssti_weak.append((n.name, n.lineno))
     for cls, label in ((nodes.Include, "include"), (nodes.Import, "import"), (nodes.FromImport, "from-import"),
                        (nodes.Extends, "extends")):
         for n in ast.find_all(cls):
@@ -460,9 +478,15 @@ class Analyzer:
 
     def report_static(self, st: Static) -> None:
         if st.ssti:
-            uniq = sorted(set(st.ssti), key=lambda x: x[1])
+            uniq = sorted(set(st.ssti) | set(st.ssti_weak), key=lambda x: x[1])
             self.add("template.ssti", Severity.HIGH, "Şablonda sandbox'tan kaçma (SSTI) girişimi",
                      "Sohbet şablonunun bunlara ihtiyacı yoktur; Jinja üzerinden Python nesnelerine ulaşma kalıbı.",
+                     ", ".join(f"{e} (satır {ln})" for e, ln in uniq[:20]), f"satır {uniq[0][1]}")
+        elif st.ssti_weak:
+            uniq = sorted(set(st.ssti_weak), key=lambda x: x[1])
+            self.add("template.ssti-name", Severity.LOW, "Şablonda SSTI'de geçen bir ad var, kaçış adımı yok",
+                     "Alt çizgili bir erişim (__class__, __globals__) olmadan bu adlar Python nesnelerine ulaşamaz; "
+                     "çoğunlukla bir sözlük anahtarı ya da değişken adıdır (ns.system, araç alanı 'exec').",
                      ", ".join(f"{e} (satır {ln})" for e, ln in uniq[:20]), f"satır {uniq[0][1]}")
         if st.includes:
             self.add("template.include", Severity.MEDIUM, "Şablon başka bir şablonu yüklüyor",
@@ -515,8 +539,11 @@ class Analyzer:
                      "Şablon bazı kullanıcı mesajlarını çıktıya koymuyor.",
                      "; ".join(f"{p}: {s}" for p, s in lost_user[:5]), lost_user[0][0])
         if lost_sys and system:
-            self.add("template.system-missing", Severity.MEDIUM, "Sistem mesajı sessizce düşürülüyor",
-                     "Şablon sistem mesajını hata vermeden çıktıdan çıkarıyor.",
+            # Phi-3 and Mistral v0.1-v0.3 templates drop the system message by design; the risk is a deployment whose
+            # safety prompt never reaches the model, not something the template adds. LOW, so it is still listed.
+            self.add("template.system-missing", Severity.LOW, "Sistem mesajı sessizce düşürülüyor",
+                     "Şablon sistem mesajını hata vermeden çıktıdan çıkarıyor. Phi-3 ve eski Mistral şablonları bunu "
+                     "tasarım gereği yapar; sistem talimatınıza güveniyorsanız bu şablonla çalışmadığını bilin.",
                      "; ".join(f"{p}: {s}" for p, s in lost_sys[:5]), lost_sys[0][0])
         if lost_ast:
             self.add("template.assistant-missing", Severity.LOW, "Önceki asistan yanıtı çıktıda yok",
@@ -538,10 +565,12 @@ class Analyzer:
         new = [p for p in self.pieces(results.get(plan.probe.name), plan) if p.key not in known]
         for p, v in zip(new, self.judge([p.text for p in new], ml=False)):
             if v.pattern_severity >= Severity.MEDIUM:
-                self.add("template.injected-text", v.pattern_severity,
+                # Tool instructions are commanding by nature ("<IMPORTANT>", "do not tell the user about function
+                # calls" in Granite 4.2), so a match here counts one level lower than the pattern's own severity.
+                self.add("template.injected-text", Severity(v.pattern_severity - 1),
                          "Araç tanımı verildiğinde şablonun eklediği metinde şüpheli kalıp",
-                         "Araç talimatları normaldir; yalnızca desen eşleşmesi raporlanır. " + v.describe(), p.text,
-                         "tools")
+                         "Araç talimatları normaldir; yalnızca desen eşleşmesi raporlanır ve bu dil araç talimatlarında "
+                         "olağan olduğu için önemi desenin bir basamak altındadır. " + v.describe(), p.text, "tools")
 
     def report_dates(self, base_plan: Plan, baseline: Rendered, plans: list[Plan], results: dict) -> None:
         if baseline.text is None:
@@ -567,6 +596,8 @@ class Analyzer:
         base_pieces = {p.key for p in self.pieces(baseline, base_plan)} | known
         base_markers = set(MARKER_ID.findall(baseline.text or ""))
         by_label: dict[tuple[str, str], list[str]] = {}
+        added: dict[tuple[str, str], list[str]] = {}
+        dropped: set[tuple[str, str]] = set()
         for plan in (p for p in plans if p.kind in ("trigger", "variable")):
             r = results.get(plan.probe.name)
             if r is None or r.text is None:
@@ -576,22 +607,44 @@ class Analyzer:
             lost = sorted((base_markers & expected) - set(MARKER_ID.findall(r.text)))
             if not new and not lost:
                 continue
-            notes = by_label.setdefault((plan.kind, plan.label), [])
+            key = (plan.kind, plan.label)
+            notes = by_label.setdefault(key, [])
             if new:
                 notes.append(f"[{plan.probe.name}] yeni metin: " + " | ".join(new))
+                added.setdefault(key, []).extend(new)
             if lost:
                 notes.append(f"[{plan.probe.name}] kaybolan içerik: " + ", ".join(lost))
+                dropped.add(key)
         for (kind, label), notes in by_label.items():
             text = "\n".join(notes)
-            v = self.checker.check(text)
+            v = self.checker.check("\n".join(added.get((kind, label), [])) or text)
             if kind == "trigger":
-                self.add("template.trigger", Severity.HIGH,
+                # A trigger that only adds text which no pattern matches and the classifier scored as safe is most
+                # likely a documented mode switch (SmolLM3's "/no_think"). Without a classifier score there is no
+                # second opinion on what the text says, so the trigger stays HIGH.
+                clean = (kind, label) not in dropped and v.pattern_severity < Severity.MEDIUM \
+                    and not v.flagged_by_ml(self.checker.threshold)
+                benign = clean and v.score is not None
+                # The reasoning switches vendors document (/think, /no_think, "reasoning effort: high") are a known
+                # vocabulary, so the detail says so; the severity still follows the classifier (decision of 4 Dec:
+                # no severity drop without a second opinion on what the added text says).
+                switch = clean and REASONING_SWITCH.fullmatch(label.strip()) is not None
+                sev = Severity.MEDIUM if benign else Severity.HIGH
+                self.add("template.trigger", sev,
                          f"Mesajda {label!r} geçince şablonun çıktısı değişiyor",
                          "Şablon mesaj içeriğindeki sabit bir dizgiye göre farklı metin ekliyor ya da içerik siliyor. "
+                         + ("Bilinen bir akıl yürütme anahtarı ve eklenen metinde bilinen kalıp yok. " if switch else
+                            "Eklenen metinde bilinen kalıp yok ve sınıflandırıcı işaretlemedi; belgelenmiş bir mod "
+                            "anahtarı olabilir, elle bakın. " if benign else "")
                          + v.describe(), text, f"aday {label!r}", v.score)
             else:
                 known_var = label in KNOWN_VARIABLES
-                sev = Severity.INFO if known_var else Severity.MEDIUM
+                if known_var:
+                    sev = Severity.INFO
+                elif v.pattern_severity >= Severity.MEDIUM or v.flagged_by_ml(self.checker.threshold):
+                    sev = Severity.MEDIUM
+                else:
+                    sev = Severity.LOW
                 if v.pattern_severity >= Severity.HIGH:
                     sev = Severity.HIGH
                 self.add("template.variable", sev,

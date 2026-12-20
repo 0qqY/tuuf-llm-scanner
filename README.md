@@ -3,11 +3,19 @@
 Hugging Face'teki bir model reposunun, kullanıcının haberi olmadan sohbet bağlamına (context window) soktuğu içeriği
 ve model yüklenirken kod çalıştırma risklerini, modeli indirmeden tarayan araç.
 
-> **Durum (04.12.2026):** 1. aşama (M1–M4) çalışıyor, testleri geçiyor, 25 popüler modelde yanlış alarm ölçüldü,
-> şimdilik yalnızca desenlerle ([docs/olcum.md](docs/olcum.md)). LLM katmanı ve M5 (ağırlık farkı) henüz yok. Tasarım, kararlar ve sonraki adımlar:
+> **Durum (sürüm 0.1.0, 07.12.2026):** 1. aşama (M1–M4) çalışıyor ve testleri geçiyor. Yanlış alarm önce 25 popüler
+> modelde ölçüldü, sonra 6.846 popüler ve 6.656 riskli repo raporuna göre düzeltildi; şimdilik yalnızca desenlerle
+> ([docs/olcum.md](docs/olcum.md)). LLM katmanı ve M5 (ağırlık farkı) henüz yok. Tasarım, kararlar ve sonraki adımlar:
 > [docs/tasarim.md](docs/tasarim.md).
 
 ## Kurulum
+
+```bash
+pip install "tuuf-llm-scanner[ml] @ git+https://github.com/0qqY/tuuf-llm-scanner@v0.1.0"
+```
+
+Wheel ve sdist [GitHub sürümlerinde](https://github.com/0qqY/tuuf-llm-scanner/releases) ve
+[Hugging Face'te](https://huggingface.co/OrhanOztas/tuuf-llm-scanner/tree/main/dist) de var. Kaynaktan:
 
 ```bash
 pip install -e ".[ml]"        # ml: B30 sınıflandırıcısı için onnxruntime + tokenizers

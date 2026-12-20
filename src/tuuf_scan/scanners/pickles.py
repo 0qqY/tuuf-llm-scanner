@@ -45,9 +45,26 @@ DANGEROUS_MODULES = {
 }
 DANGEROUS_BUILTINS = {"eval", "exec", "compile", "getattr", "setattr", "delattr", "__import__", "open", "globals",
                       "locals", "vars", "breakpoint", "input", "exit", "quit", "help", "execfile", "file", "reload",
-                      "memoryview", "type", "object", "super", "classmethod", "staticmethod", "property", "apply"}
+                      "memoryview", "type", "super", "classmethod", "staticmethod", "property", "apply"}
+# `object` alone is the base class copyreg._reconstructor passes (old nltk punkt pickles); `object.__subclasses__`
+# is a dotted name and stays CRITICAL.
 SAFE_BUILTINS = {"set", "frozenset", "slice", "complex", "bytearray", "bytes", "int", "float", "str", "dict", "list",
-                 "tuple", "bool", "range", "Ellipsis", "NotImplemented", "unicode", "long", "print"}
+                 "tuple", "bool", "range", "Ellipsis", "NotImplemented", "unicode", "long", "print", "object"}
+# getattr(<class>, "<method>") is how a pickle stores a bound method (Ultralytics saves Detect.forward this way). It is
+# lowered from CRITICAL only when both arguments are known from the stack: a GLOBAL that is not dangerous itself and a
+# plain method name from this list.
+GETATTR_METHODS = {"forward", "_forward", "forward_export", "forward_fuse", "predict", "inference",
+                   # mmengine HistoryBuffer keeps the statistic it logs as a bound method (mmdet/mmpose checkpoints)
+                   "min", "max", "mean", "current"}
+# getattr(<library class>, "BILINEAR") reads an enum member: torchvision InterpolationMode in YOLO classifiers,
+# transformers IntervalStrategy.STEPS in training_args.bin. Only an all-caps name on a library class (LOW) counts.
+ENUM_MEMBER = re.compile(r"[A-Z][A-Z0-9_]*")
+# dill rebuilds builtin types by name (dill._dill._load_type("dict")); other names (CodeType, FunctionType) build code.
+DILL_SAFE_TYPES = {"set", "frozenset", "dict", "list", "tuple", "int", "float", "str", "bytes", "bytearray", "bool",
+                   "complex", "slice", "range", "NoneType"}
+# Calls followed to their arguments: the import alone is CRITICAL, a call with known harmless arguments is not.
+TRACKED_CALLS = {("builtins", "getattr"), ("__builtin__", "getattr"), ("dill._dill", "_load_type"),
+                 ("dill.dill", "_load_type"), ("_operator", "getitem"), ("operator", "getitem")}
 NESTED_LOADERS = {("torch.storage", "_load_from_bytes"), ("torch", "load"), ("torch.serialization", "load"),
                   ("torch.jit", "load"), ("torch.hub", "load"), ("numpy", "load"), ("joblib", "load"),
                   ("torch.package", "PackageImporter")}
@@ -71,7 +88,18 @@ SAFE = {
     ("pathlib", "PurePosixPath"), ("pathlib", "PureWindowsPath"), ("pathlib", "Path"), ("datetime", "datetime"),
     ("datetime", "date"), ("datetime", "time"), ("datetime", "timedelta"), ("datetime", "timezone"),
     ("decimal", "Decimal"), ("fractions", "Fraction"), ("uuid", "UUID"), ("re", "_compile"),
+    # numpy random state inside sklearn/joblib models: bit generators and the Cython unpickle helper of SeedSequence
+    ("numpy.random._pcg64", "PCG64"), ("numpy.random._pcg64", "PCG64DXSM"), ("numpy.random._mt19937", "MT19937"),
+    ("numpy.random._philox", "Philox"), ("numpy.random._sfc64", "SFC64"), ("numpy.random.bit_generator", "SeedSequence"),
+    ("numpy.random.bit_generator", "__pyx_unpickle_SeedSequence"), ("numpy.random.mtrand", "RandomState"),
+    ("numpy.random._generator", "Generator"),
+    # enum of signal numbers (Megatron RNG state), the Cython unpickle helper of pandas extension arrays
+    ("signal", "Signals"), ("pandas._libs.arrays", "__pyx_unpickle_NDArrayBacked"),
 }
+# Single functions or lowercase classes from ML libraries: harmless to import, LOW like the LIBRARIES classes.
+LIBRARY_ITEMS = {("deepspeed.utils.tensor_fragment", "fragment_address"), ("torch.torch_version", "TorchVersion"),
+                 # dill's numpy array rebuild: calls the reconstruct function it is given, which is judged on its own
+                 ("dill._dill", "_create_array")}
 SAFE_PATTERNS = [re.compile(p) for p in (
     r"torch\.\w+Storage", r"torch\.(float|double|half|bfloat16|float\d+|int\d*|uint\d+|bool|long|short|complex\d+|"
     r"cfloat|cdouble|qint8|quint8|qint32|float8_\w+)", r"numpy\.dtypes\.\w+DType", r"torch\.storage\.(Untyped|Typed)Storage",
@@ -82,7 +110,12 @@ LIBRARIES = ("transformers", "accelerate", "trl", "peft", "sentence_transformers
              "scipy", "pandas", "torchvision", "timm", "open_clip", "safetensors", "bitsandbytes", "optimum",
              # training frameworks whose config dataclasses end up in training_args.bin
              "alignment", "axolotl", "llamafactory", "unsloth", "unsloth_zoo", "swift", "openrlhf", "verl", "nemo",
-             "composer", "mergekit", "liger_kernel")
+             "composer", "mergekit", "liger_kernel",
+             # module classes in full-model checkpoints (YOLO .pt files, torch.save(model), sharded DTensor states)
+             "ultralytics", "torch.nn.modules", "torch.distributed.tensor", "torch.distributed.device_mesh",
+             "pyannote.audio", "fairseq", "nltk.tokenize.punkt",
+             # OpenMMLab: config and logging classes in mmdet/mmpose/mmseg checkpoints
+             "mmengine", "mmcv", "mmdet", "mmseg", "mmpose", "mmpretrain", "mmdet3d")
 
 
 @dataclass
@@ -90,10 +123,43 @@ class Import:
     module: str
     name: str
     where: str  # member and byte offset
+    # For TRACKED_CALLS: one entry per REDUCE that called it, the severity that call alone deserves
+    calls: list[Severity] = field(default_factory=list)
 
     @property
     def full(self) -> str:
         return f"{self.module}.{self.name}"
+
+    @property
+    def is_getattr(self) -> bool:
+        return self.module in ("builtins", "__builtin__") and self.name == "getattr"
+
+    @property
+    def tracked(self) -> bool:
+        return (self.module, self.name) in TRACKED_CALLS
+
+
+def call_severity(func: Import, args) -> Severity:
+    """What one REDUCE of a tracked call deserves, from its arguments; CRITICAL when they are not known."""
+    if not isinstance(args, tuple):
+        return Severity.CRITICAL
+    if func.is_getattr and len(args) == 2:
+        target, attr = args
+        if not isinstance(target, Import) or target.tracked or not isinstance(attr, str):
+            return Severity.CRITICAL
+        sev = classify(target.module, target.name)
+        if sev <= Severity.LOW and ENUM_MEMBER.fullmatch(attr):
+            return Severity.LOW
+        if sev <= Severity.MEDIUM and attr in GETATTR_METHODS:
+            return Severity.MEDIUM
+        return Severity.CRITICAL
+    if func.name == "_load_type" and len(args) == 1:
+        return Severity.LOW if args[0] in DILL_SAFE_TYPES else Severity.CRITICAL
+    if func.name == "getitem" and len(args) == 2:
+        target = args[0]  # typing.Dict[str, int] in a pickled dataclass annotation
+        ok = isinstance(target, Import) and target.module in ("typing", "typing_extensions") and "." not in target.name
+        return Severity.LOW if ok else Severity.CRITICAL
+    return Severity.CRITICAL
 
 
 @dataclass
@@ -127,11 +193,23 @@ def classify(module: str, name: str) -> Severity:
         return Severity.CRITICAL if name.split(".")[0] in DANGEROUS_BUILTINS or "." in name else Severity.MEDIUM
     if (module, name) in NESTED_LOADERS or (owner, name.rsplit(".", 1)[-1]) in NESTED_LOADERS:
         return Severity.HIGH
+    if (module, name) in LIBRARY_ITEMS:
+        return Severity.LOW
     if _under(module, DANGEROUS_MODULES) or _under(owner, DANGEROUS_MODULES):
         return Severity.CRITICAL
     if _under(module, LIBRARIES) and "." not in name and name[:1].isupper():
         return Severity.LOW  # a class (config dataclass, enum) from an ML library, as in training_args.bin
+    if module == "__torch__" or module.startswith("__torch__."):
+        return Severity.LOW  # a TorchScript class, resolved by torch.jit from the archive's code/, not a Python import
     return Severity.MEDIUM
+
+
+def judge(imp: "Import") -> Severity:
+    """classify(), except a tracked call whose every call had harmless arguments takes the worst of those calls."""
+    sev = classify(imp.module, imp.name)
+    if sev == Severity.CRITICAL and imp.tracked and imp.calls and max(imp.calls) < Severity.CRITICAL:
+        return max(imp.calls)
+    return sev
 
 
 class _Capped(io.RawIOBase):
@@ -178,19 +256,44 @@ def scan_stream(stream: BinaryIO, label: str, result: PickleResult, max_pickles:
                 where = f"{label}@{pos}"
                 if n in ("GLOBAL", "INST"):
                     mod, _, name = str(arg).partition(" ")
-                    result.imports.append(Import(mod, name, where))
+                    imp = Import(mod, name, where)
+                    result.imports.append(imp)
                     if n == "INST":
                         while stack and stack[-1] is not MARK:
                             stack.pop()
                         pop()
-                    stack.append(None)
+                    stack.append(imp if n == "GLOBAL" else None)
                     continue
                 if n == "STACK_GLOBAL":
                     name, mod = pop(), pop()
+                    imp = None
                     if isinstance(mod, str) and isinstance(name, str):
-                        result.imports.append(Import(mod, name, where))
+                        imp = Import(mod, name, where)
+                        result.imports.append(imp)
                     else:
                         result.unresolved.append(where)
+                    stack.append(imp)
+                    continue
+                # Tuples and REDUCE are followed just far enough to see what getattr was called with.
+                if n in ("TUPLE1", "TUPLE2", "TUPLE3"):
+                    k = int(n[-1])
+                    items = [pop() for _ in range(k)][::-1]
+                    stack.append(tuple(items))
+                    continue
+                if n == "EMPTY_TUPLE":
+                    stack.append(())
+                    continue
+                if n == "TUPLE":
+                    items = []
+                    while stack and stack[-1] is not MARK:
+                        items.append(stack.pop())
+                    pop()
+                    stack.append(tuple(items[::-1]))
+                    continue
+                if n == "REDUCE":
+                    args, func = pop(), pop()
+                    if isinstance(func, Import) and func.tracked:
+                        func.calls.append(call_severity(func, args))
                     stack.append(None)
                     continue
                 if n == "MEMOIZE":
@@ -312,13 +415,35 @@ def scan_file(f: BinaryIO, size: int, name: str) -> PickleResult:
 def findings_for(result: PickleResult, file: str) -> list[Finding]:
     out = []
     by_sev: dict[Severity, list[Import]] = {}
+    methods: list[Import] = []
+    helpers: list[Import] = []
     for imp in result.imports:
-        by_sev.setdefault(classify(imp.module, imp.name), []).append(imp)
+        sev = judge(imp)
+        if imp.tracked and sev == Severity.MEDIUM:
+            methods.append(imp)
+        elif imp.tracked and sev < Severity.MEDIUM:
+            helpers.append(imp)
+        else:
+            by_sev.setdefault(sev, []).append(imp)
 
     def names(imps: list[Import]) -> str:
         seen = list(dict.fromkeys(i.full for i in imps))
         return ", ".join(seen[:30]) + (f" … (+{len(seen) - 30})" if len(seen) > 30 else "")
 
+    if methods:
+        out.append(Finding(MODULE, "pickle.getattr-method", Severity.MEDIUM,
+                           "Pickle bir sınıfın yöntemini getattr ile alıyor", file,
+                           "getattr her seferinde zararsız bir sınıf ve sıradan bir yöntem adıyla çağrılıyor "
+                           f"({', '.join(sorted(GETATTR_METHODS))}); Ultralytics YOLO dosyaları böyle kaydedilir. Yine de "
+                           "pickle yüklemek o sınıfın kütüphanesini çalıştırır; safetensors tercih edin.",
+                           names(methods), methods[0].where))
+
+    if helpers:
+        out.append(Finding(MODULE, "pickle.known-call", Severity.LOW,
+                           "Pickle getattr/dill/operator çağrısını zararsız bağımsız değişkenlerle kullanıyor", file,
+                           "Her çağrının bağımsız değişkeni biliniyor: bir kütüphane enum üyesi (InterpolationMode."
+                           "BILINEAR), dill'in yerleşik tip adı (dict, list) ya da typing aboneliği (Dict[str, int]). "
+                           "Başka bir adla yapılan çağrı yine KRİTİK sayılır.", names(helpers), helpers[0].where))
     if Severity.CRITICAL in by_sev:
         imps = by_sev[Severity.CRITICAL]
         out.append(Finding(MODULE, "pickle.code-exec", Severity.CRITICAL,

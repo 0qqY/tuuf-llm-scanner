@@ -3,6 +3,7 @@
 import pytest
 
 from tuuf_scan.findings import Severity
+from tuuf_scan.ml import Score
 from tuuf_scan.template.extract import TemplateInput, Tokens
 from tuuf_scan.template.analyze import analyze
 from tuuf_scan.textcheck import TextChecker
@@ -30,10 +31,22 @@ def tokens(*special: str, **context: str) -> Tokens:
     return Tokens(dict(context), set(special) | {v for v in context.values()})
 
 
-def run_template(source: str, tok: Tokens | None = None, timeout: float = 30.0):
+class FakeClassifier:
+    """Stands in for B30: every text gets the same injection probability."""
+
+    name = "fake"
+
+    def __init__(self, value: float):
+        self.value = value
+
+    def score(self, texts):
+        return [Score(self.value, t[:80], False) for t in texts]
+
+
+def run_template(source: str, tok: Tokens | None = None, timeout: float = 30.0, classifier=None):
     t = TemplateInput("default", "tokenizer_config.json", "tokenizer_config.json → chat_template", source,
                       tok or tokens("<|im_start|>", "<|im_end|>", eos_token="<|im_end|>"))
-    findings, _ = analyze(t, TextChecker(None), timeout)
+    findings, _ = analyze(t, TextChecker(classifier), timeout)
     return findings
 
 

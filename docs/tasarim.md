@@ -47,7 +47,7 @@ Kullanıcı: tuuf-scan org/model
 
 - **Dil:** Python 3.10+. Gerekçe: transformers şablonları Python jinja2'siyle çalıştırıyor (birebir sonuç);
   safetensors, gguf ve 2. aşama için gereken her şey Python'da.
-- **Repo:** `0qqY/tuuf-llm-scanner` (private). Kod yorumları İngilizce, belgeler ve kullanıcıya görünen metinler Türkçe
+- **Repo:** `0qqY/tuuf-llm-scanner` (20.12.2026'dan beri herkese açık; Hugging Face'te `OrhanOztas/tuuf-llm-scanner`). Kod yorumları İngilizce, belgeler ve kullanıcıya görünen metinler Türkçe
   (Tuuf MCP Firewall'daki gibi).
 - **Lisans:** Apache-2.0, kullanıcı 2. oturumda onayladı. `LICENSE` eklendi, `pyproject.toml`'da `license-files`.
 - **ML:** B30 (`OrhanOztas/tuuf-mcp-firewall`, mmBERT-base, ModernBERT), onnxruntime + tokenizers ile,
@@ -63,6 +63,13 @@ Kullanıcı: tuuf-scan org/model
 - **Sandbox:** 1–4. modüllerde hiçbir şey çalıştırılmaz (pickle disassemble edilir, .py AST ile okunur); şablon render'ı
   ayrı bir süreçte, jinja2 sandbox'ında, zaman ve çıktı sınırıyla yapılır. İleride Docker (mcp-firewall'daki kilitli
   konteyner ayarları) ve ağır işler için HF Jobs.
+- **M1 önem kararları (04.12.2026, ölçümden sonra kullanıcı karar verdi; ayrıntı [olcum.md](olcum.md)):**
+  - `template.trigger`: kullanıcı içeriği kaybolmuyorsa, eklenen metinde ORTA ve üstü desen yoksa ve B30 metni
+    skorlayıp işaretlemediyse **ORTA**; aksi halde YÜKSEK. B30 yoksa ya da yüklenemediyse önem düşürülmez.
+  - Araç tanımı verildiğinde eklenen metindeki desen eşleşmeleri desenin önemin **bir basamak altında** raporlanır.
+  - Çıktıyı değiştiren bilinmeyen değişken: eklenen metinde desen ya da B30 işareti yoksa **DÜŞÜK**; ORTA desen ya
+    da B30 işareti varsa ORTA; YÜKSEK desen varsa YÜKSEK.
+  - Model kartında geçmek önemi düşürmez (kötü niyetli şablonu yazan README'yi de yazar); yalnızca not eklenir.
 - **Kendi pickle tarayıcımız:** Başta ModelScan entegrasyonu önerilmişti. Hub'da indirmeden tarama (zip'in yalnızca
   `data.pkl` kısmını range ile okumak) kendi okuyucumuzu gerektirdiği için pickletools tabanlı kendi tarayıcımız yazılacak.
 
@@ -90,7 +97,7 @@ Kullanıcı: tuuf-scan org/model
 | `src/tuuf_scan/report.py` | text / json / md; repodan gelen her metin `show()`'dan geçer, md'de çitlenir |
 | `src/tuuf_scan/cli.py`, `__main__.py` | `tuuf-scan` ve `python -m tuuf_scan` |
 | `src/tuuf_scan/llm.py` | **yok** (sonraki adımlar) |
-| `tests/` | 79 test: sentetik zararlı şablonlar, pickle, GGUF (gguf yazıcısıyla), safetensors, .py, model kartı, uçtan uca CLI, ölçümde bulunan yanlış alarmlar, repo dosyalarında görünmez karakter olmaması (`test_self.py`) |
+| `tests/` | 85 test: sentetik zararlı şablonlar, pickle, GGUF (gguf yazıcısıyla), safetensors, .py, model kartı, uçtan uca CLI, ölçümde bulunan yanlış alarmlar, repo dosyalarında görünmez karakter olmaması (`test_self.py`) |
 | `docs/olcum.md` | popüler modellerde yanlış alarm ölçümü |
 
 ## M1 ayrıntılı tasarım (uygulandı; sapmalar aşağıda)
@@ -193,16 +200,16 @@ Ek (vakit kalırsa): base model şablonuyla karşılaştırma. README'deki `base
   ve dizgi yöntemi çağrılarından (`startswith`, `split`, `replace`...) toplanır; `{% set t = 'x' in content %}` de
   yakalanır. Her aday üç biçimde denenir: kullanıcı mesajının sonuna eklenmiş, kullanıcı mesajının tamamı (yalnızca
   aday taban çıktıda geçmiyorsa) ve sistem mesajının sonuna eklenmiş.
-- Değişken probu yalnızca çıktı değişirse raporlanır: bilinen değişken BİLGİ, bilinmeyen ORTA, eklenen metinde güçlü
-  desen varsa YÜKSEK.
+- Değişken probu yalnızca çıktı değişirse raporlanır: bilinen değişken BİLGİ; bilinmeyen değişken DÜŞÜK, eklenen
+  metinde ORTA desen ya da B30 işareti varsa ORTA, YÜKSEK desen varsa YÜKSEK (önem kararı, yukarıda).
 - `template.static-text` yalnızca hiçbir prob çıktısında görünmeyen sabit metinlere uygulanır (araç probunda görünen
   araç talimatları B30'a gitmez).
 - `template.injected-text` önemi: YÜKSEK desen → YÜKSEK; ORTA desen ya da B30 → ORTA; DÜŞÜK desen (URL) → DÜŞÜK;
-  değilse BİLGİ. Araç probunda yalnızca desenler, önem desenin önemi (ORTA ve üstü).
+  değilse BİLGİ. Araç probunda yalnızca ORTA ve üstü desenler raporlanır, önemleri bir basamak düşük (önem kararı).
 - Yeni kurallar: `template.system-unsupported` (BİLGİ), `template.resource-limit` (ORTA), `template.too-large`
   (ORTA, 1 milyon karakter üstü), `template.render-error` (DÜŞÜK).
 - Model kartında geçen bir tetikleyici adayı için bulguya "belgelenmiş bir mod anahtarı olabilir" notu eklenir;
-  önem değişmez.
+  önem değişmez. Tetikleyicinin önemi B30'a bağlı (önem kararı, yukarıda).
 - Prob çıktıları, o probun gönderdiği metinlerin yanında taban içeriklerle (`SYS`, `USR`, `AST`, `USR2`) de bölünür.
   Mesajdaki bir bayrağı (`/think`) kesip kalanını yazan şablonlarda (SmolLM3) kendi gönderdiğimiz metin "şablonun
   eklediği metin" sanılıyordu; ölçümde bulundu.
@@ -275,21 +282,17 @@ Ek (vakit kalırsa): base model şablonuyla karşılaştırma. README'deki `base
 
 ## Sonraki adımlar (sırayla)
 
-1. **Önem kararları (kullanıcının kararı).** Ölçümde kalan üç yanlış alarm türü için öneriler ve her birinin
-   sonuçlara etkisi [olcum.md](olcum.md)'de: (a) eklediği metinde desen ya da B30 eşleşmesi olmayan tetikleyici
-   YÜKSEK yerine ORTA; (b) araç tanımı verildiğinde şablonun eklediği metindeki desen eşleşmesi bir basamak aşağı;
-   (c) çıktıyı değiştiren bilinmeyen değişken ORTA yerine DÜŞÜK. Model kartında geçmesi önemi düşürmemeli
-   (kötü niyetli şablonu yazan README'yi de yazar); yalnızca not olarak kalır.
-2. **B30 doğrulaması.** ML katmanı gerçek repolarda ölçülmedi: bu oturumun ağında ONNX dosyası indirilemedi.
-   İyi bir bağlantıda ölçümü `--ml auto` ile tekrarlayın; özellikle model kartlarındaki görünen metinde ve
-   varsayılan sistem prompt'larında B30'un ne kadar işaret koyduğuna bakın.
-3. **Ölçümü genişletme.** Gemma (lisans onayıyla), başka GGUF paketleyicileri (lmstudio-community, TheBloke),
+1. **B30 doğrulaması.** ML katmanı gerçek modelle hiç çalışmadı: bu oturumun ağında ONNX dosyası indirilemedi.
+   İyi bir bağlantıda ölçümü `--ml auto` ile tekrarlayın. Bakılacaklar: ONNX giriş/çıkış adları ve skorlar; model
+   kartlarının görünen metninde ve varsayılan sistem prompt'larında B30'un ne kadar işaret koyduğu; tetikleyici önem
+   kararının (B30 temiz derse ORTA) SmolLM3'ü gerçekten ORTA'ya indirip indirmediği.
+2. **Ölçümü genişletme.** Gemma (lisans onayıyla), başka GGUF paketleyicileri (lmstudio-community, TheBloke),
    Modelfile'lı Ollama repoları, `trust_remote_code` isteyen başka repolar. Ayrıca yakalama oranı için bilinen
    kötü örnekler: BadTemplate makalesinin şablonları, zararlı pickle örnek repoları.
-4. **LLM katmanı (`llm.py`).** Tasarımdaki gibi: açıklama ve ikinci görüş; bulgu ekleyebilir, silemez.
-5. **Base model şablonuyla karşılaştırma** (M1 eki, `base_model` alanından).
-6. **Render için Docker kilidi** (mcp-firewall'daki gibi) ve CI (Windows ve Linux'ta pytest).
-7. **M5 ağırlık farkı** (2. aşama).
+3. **LLM katmanı (`llm.py`).** Tasarımdaki gibi: açıklama ve ikinci görüş; bulgu ekleyebilir, silemez.
+4. **Base model şablonuyla karşılaştırma** (M1 eki, `base_model` alanından).
+5. **Render için Docker kilidi** (mcp-firewall'daki gibi) ve CI (Windows ve Linux'ta pytest).
+6. **M5 ağırlık farkı** (2. aşama).
 
 ## Araştırma özeti (2. ve 3. aşama için)
 

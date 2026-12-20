@@ -7,6 +7,7 @@ anything from the repository; templates are rendered in a sandboxed child proces
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 import sys
@@ -60,6 +61,7 @@ class _State:
     paths: set[str] = field(default_factory=set)
     texts: dict[str, str] = field(default_factory=dict)
     jsons: dict[str, dict] = field(default_factory=dict)
+    json_other: dict[str, object] = field(default_factory=dict)  # valid JSON whose top level is not an object
     records: dict[str, FileRecord] = field(default_factory=dict)
     templates: list[extract.TemplateInput] = field(default_factory=list)
     tokens_by_dir: dict[str, extract.Tokens] = field(default_factory=dict)
@@ -225,8 +227,13 @@ def read_small_files(st: _State) -> None:
             cfg = extract.parse_json(t)
             if cfg is not None:
                 st.jsons[e.path] = cfg
-            elif b in CONFIG_JSON:
-                st.error(f"{e.path}: JSON çözümlenemedi")
+            else:
+                try:
+                    st.json_other[e.path] = json.loads(t)
+                except (json.JSONDecodeError, RecursionError):
+                    pass
+                if b in CONFIG_JSON:
+                    st.error(f"{e.path}: JSON çözümlenemedi")
 
 
 def collect_templates(st: _State) -> None:
@@ -257,6 +264,7 @@ def collect_templates(st: _State) -> None:
 
 def scan_text_files(st: _State) -> None:
     m2: list[Finding] = []
+    py: list[Finding] = []
     for path, t in st.texts.items():
         b = _base(path)
         ext = _ext(path)
@@ -275,7 +283,7 @@ def scan_text_files(st: _State) -> None:
             kind = "code" if ext in (".py", ".jinja", ".j2", ".sh", ".js", ".ts") or b.startswith("modelfile") else "text"
             m2 += hidden.scan_text(t, path, kind)
         if ext == ".py":
-            st.add(code.scan_python(t, path))
+            py += code.scan_python(t, path)
         if path.lower() == "readme.md":
             st.add(text.scan_model_card(t, path, st.checker))
         if b in SYSTEM_PROMPT_FILES:
@@ -283,8 +291,19 @@ def scan_text_files(st: _State) -> None:
         if b.startswith("modelfile"):
             st.add(text.scan_modelfile(t, path, st.checker))
     st.add(merge_hidden(m2))
+    # Every .py and .json file must have been read and parsed to say a file is not loaded with the model.
+    unread = any(e.endswith((".py", ".json")) or ".py:" in e or ".json:" in e for e in st.report.errors)
+    unread = unread or any(_ext(p) == ".py" and p not in st.texts for p in st.paths)
+    unread = unread or any(_ext(p) == ".json" and p in st.texts and p not in st.jsons and p not in st.json_other
+                           and not code.TOOLING_JSON.search(p) for p in st.paths)
+    reached = None if unread else code.reachable(
+        {p: t for p, t in st.texts.items() if _ext(p) == ".py"}, {**st.jsons, **st.json_other}, st.paths)
+    if reached is not None:
+        code.downgrade_unreached(py, reached)
+    st.add(py)
     for path, cfg in st.jsons.items():
         st.add(code.scan_auto_map(cfg, path, st.paths))
+        st.add(code.scan_config_paths(cfg, path))
         if _base(path) in CONFIG_JSON:
             st.add(text.scan_config_prompts(cfg, path, st.checker))
         if _base(path) == "tokenizer_config.json":
@@ -309,7 +328,12 @@ def scan_gguf(st: _State, files: list) -> None:
         rec = st.records[e.path]
         if err is not None:
             rec.how, rec.note = "skipped", _err(err)
-            if isinstance(err, GGUFError):
+            if isinstance(err, GGUFError) and "imzası yok" in str(err):
+                # Not a GGUF file at all (a raw split part, a pointer file): llama.cpp refuses it, nothing to load.
+                st.add([Finding("M4", "gguf.not-gguf", Severity.LOW, "Uzantısı .gguf ama dosya GGUF değil", e.path,
+                                "GGUF imzası yok; llama.cpp bu dosyayı yüklemez (bölünmüş parça ya da başka bir biçim).",
+                                _err(err))])
+            elif isinstance(err, GGUFError):
                 st.add([Finding("M4", "gguf.unreadable", Severity.MEDIUM, "GGUF başlığı okunamadı", e.path,
                                 "Bozuk ya da sınırları aşan bir başlık; llama.cpp yüklerken hata verebilir.", _err(err))])
             st.error(f"{e.path}: GGUF okunamadı: {_err(err)}")

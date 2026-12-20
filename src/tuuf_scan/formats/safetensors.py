@@ -32,6 +32,7 @@ class SafetensorsInfo:
     metadata: dict = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)  # inconsistencies: offsets, sizes, dtypes
     bomb: bool = False
+    beyond_file: bool = False  # the declared header length is larger than the whole file
     unread: bool = False  # header larger than the read limit (but under the bomb limit): not inspected
 
 
@@ -43,6 +44,7 @@ def read_safetensors(f: BinaryIO, size: int, max_read: int = 64 * 1024 * 1024) -
     info = SafetensorsInfo(n)
     if n > HEADER_BOMB:
         info.bomb = True
+        info.beyond_file = n > size - 8
         info.problems.append(f"başlık uzunluğu {n} bayt (sınır {HEADER_BOMB}); okunmadı")
         return info
     if n > size - 8:
