@@ -174,7 +174,7 @@ düzeltme, DÜŞÜK'ün altına inmeme, her gevşetmeye bir kötü ikiz testi (`
 | `pickle.code-exec` | Megatron RNG durumu, pandas dizileri | `signal.Signals`, `pandas … __pyx_unpickle_NDArrayBacked` | güvenli listeye eklendi | `signal.alarm` KRİTİK |
 | `python.call` erişim analizi | transformers video işlemcisi kopyaları | `importlib.import_module("decord")` analizi kapatıyordu | sabit, mutlak adlı çağrı statik import sayılır; ad repodaysa izlenir | hesaplanan ad, göreli ad, yorumda `exec` |
 | `python.call` erişim analizi | ComfyUI düğümünün arayüz klasörü | yorum içeren `tsconfig*.json` geçersiz JSON sayılıp analizi kapatıyordu | web araç JSON'ları (`tsconfig`, `.vscode/`, `.devcontainer/`) sayılmaz | geçersiz `config.json` analizi yine kapatır |
-| `hidden.bidi` | Arapça metin temizleyici | `[‌-‏‪-‮]` aralığındaki ham yön karakterleri YÜKSEK'ti | köşeli parantez içinde iki biçim karakteri arasındaki aralığın ucuysa DÜŞÜK | dizgi ya da liste içindeki RLO YÜKSEK |
+| `hidden.bidi` | Arapça metin temizleyici | `[\u200c-\u200f\u202a-\u202e]` aralığındaki ham yön karakterleri YÜKSEK'ti | köşeli parantez içinde iki biçim karakteri arasındaki aralığın ucuysa DÜŞÜK | dizgi ya da liste içindeki RLO YÜKSEK |
 | yeni: `config.path-traversal` | `jainrish/configflags2` | şablon adı `../../../etc/cron.d/evil` (kayıt sırasında dosya adı olur) yalnızca dolaylı yakalanıyordu | klasör ayıracı ya da `..` içeren şablon adı YÜKSEK; `*_file`/`*_path` değerinde `..` ORTA | — |
 
 Bilerek değiştirilmeyenler: `pickle.nested-load` (`torch.storage._load_from_bytes`, StyleGAN `.pkl`) gömülü pickle'ın
