@@ -50,10 +50,10 @@ that was not tested. Tools that use the chat template stored in the GGUF file wo
 ## Install
 
 ```bash
-pip install "tuuf-llm-scanner[ml] @ git+https://github.com/0qqY/tuuf-llm-scanner@v0.2.0"
+pip install "tuuf-llm-scanner[ml] @ git+https://github.com/OrhanOztas/tuuf-llm-scanner@v0.2.0"
 ```
 
-The wheel and sdist are also in the [GitHub releases](https://github.com/0qqY/tuuf-llm-scanner/releases) and on
+The wheel and sdist are also in the [GitHub releases](https://github.com/OrhanOztas/tuuf-llm-scanner/releases) and on
 [Hugging Face](https://huggingface.co/OrhanOztas/tuuf-llm-scanner/tree/main/dist). From source:
 
 ```bash
