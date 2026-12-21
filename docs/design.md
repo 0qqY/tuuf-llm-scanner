@@ -51,7 +51,7 @@ User: tuuf-scan org/model
 
 - **Language:** Python 3.10+. Reason: transformers runs templates with Python's jinja2 (identical results);
   safetensors, gguf and everything phase 2 needs is in Python.
-- **Repo:** `0qqY/tuuf-llm-scanner` (public since 20.12.2026; on Hugging Face as `OrhanOztas/tuuf-llm-scanner`). Code
+- **Repo:** `OrhanOztas/tuuf-llm-scanner` (public since 20.12.2026; on Hugging Face as `OrhanOztas/tuuf-llm-scanner`). Code
   comments were in English and the docs and user-facing text in Turkish, as in Tuuf MCP Firewall; from 0.2.0
   (20.12.2026) the docs and all output are in English too.
 - **Licence:** Apache-2.0, approved by the user in session 2. `LICENSE` added, `license-files` in `pyproject.toml`.
